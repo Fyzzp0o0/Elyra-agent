@@ -163,9 +163,9 @@ test_runtime_scripts_are_docker_free() (
 
 test_release_asset_names() (
   load_script panel_install.sh
-  [[ $(release_asset_url v-test paneld-linux-amd64) == "https://gcode.hostcentral.cc/https://github.com/kure29/flyx/releases/download/v-test/paneld-linux-amd64" ]]
+  [[ $(release_asset_url v-test paneld-linux-amd64) == "https://gcode.hostcentral.cc/https://github.com/Fyzzp0o0/FLYX/releases/download/v-test/paneld-linux-amd64" ]]
   PROXY_ENABLED=false
-  [[ $(release_asset_url v-test flyx-frontend.tar.gz) == "https://github.com/kure29/flyx/releases/download/v-test/flyx-frontend.tar.gz" ]]
+  [[ $(release_asset_url v-test flyx-frontend.tar.gz) == "https://github.com/Fyzzp0o0/FLYX/releases/download/v-test/flyx-frontend.tar.gz" ]]
 )
 
 test_agent_installation_identity
