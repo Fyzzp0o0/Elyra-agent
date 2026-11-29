@@ -57,11 +57,11 @@ FLYX — traffic forwarding panel: Go admin API + Vite/React UI + Go agent.
 - **Sync docs, README, and online demo on every release**:
   - **Docs (`doc/`)**: update `doc/changelog.md`, `doc/index.md`, and any affected guide pages in `doc/guide/` so user documentation reflects new or changed features; verify with `(cd doc && npm run build)`.
   - **README (`README.md` & `README_EN.md`)**: keep both Chinese and English READMEs aligned with current features, screenshots (`doc/public/screenshots/` when major UI changes), and version notes.
-  - **Online Demo (`vite-frontend/src/demo/` & `vite-frontend/scripts/demo/check.mjs`)**: update demo version strings and mock fixtures (`fixtures.json`, `index.ts`) for any new endpoints or UI fields, verify with `VITE_DEMO=true VITE_BASE=/flyx/demo/ VITE_APP_VERSION=<version> pnpm exec vite build --outDir dist-demo --emptyOutDir && node scripts/demo/check.mjs dist-demo`, and make sure `deploy-docs.yml` publishes the updated docs and demo site to GitHub Pages.
+  - **Online Demo (`vite-frontend/src/demo/` & `vite-frontend/scripts/demo/check.mjs`)**: update demo version strings and mock fixtures (`fixtures.json`, `index.ts`) for any new endpoints or UI fields, verify with `VITE_DEMO=true VITE_BASE=/FLYX/demo/ VITE_APP_VERSION=<version> pnpm exec vite build --outDir dist-demo --emptyOutDir && node scripts/demo/check.mjs dist-demo`, and make sure `deploy-docs.yml` publishes the updated docs and demo site to GitHub Pages.
 
 ## Anti-patterns
 
-- `install.sh` / `panel_install.sh`: `REPO` must stay `kure29/flyx` (this repo is independent of upstream; don't sync it back). The project was briefly at `seren233/flyx` (3.9.0 was published there before that account became unavailable), so the scripts (`FLYX_LEGACY_IMAGE_OWNERS`) and the agent install commands (`legacyImageOwners`) also accept `ghcr.io/seren233/` — keep it. The release job rewrites `REPO`, the version and `PINNED_VERSION` in the release copies, so don't hand-edit those for a release.
+- `install.sh` / `panel_install.sh`: `REPO` is `Fyzzp0o0/FLYX` — this fork is its own bare-metal product line and no longer follows upstream's Docker releases. The release job rewrites `REPO`, the version and `PINNED_VERSION` in the release copies, so don't hand-edit those for a release.
 - Don't edit `go-gost/x/internal/util/grpc/proto/*.pb.go` (generated).
 - Don't add frontend tests (no Vitest/Jest configured).
 - Don't reintroduce `@heroui/*` or `@nextui-org/*` packages.

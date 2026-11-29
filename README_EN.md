@@ -8,8 +8,8 @@
 
 Manage servers, multi-kernel proxy nodes, relay tunnels, subscription distribution, and lightweight multi-user quotas in one clean panel.
 
-[![Release](https://img.shields.io/github/v/release/kure29/flyx?style=flat-square&color=111827)](https://github.com/kure29/flyx/releases)
-[![License](https://img.shields.io/github/license/kure29/flyx?style=flat-square&color=2563eb)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/Fyzzp0o0/FLYX?style=flat-square&color=111827)](https://github.com/Fyzzp0o0/FLYX/releases)
+[![License](https://img.shields.io/github/license/Fyzzp0o0/FLYX?style=flat-square&color=2563eb)](LICENSE)
 [![Go](https://img.shields.io/badge/Go-1.25-00ADD8?style=flat-square&logo=go&logoColor=white)](go-backend/go.mod)
 [![React](https://img.shields.io/badge/React-Vite%20%2B%20Tailwind-61DAFB?style=flat-square&logo=react&logoColor=111827)](vite-frontend/package.json)
 [![Telegram Channel](https://img.shields.io/badge/Telegram-Releases-26A5E4?style=flat-square&logo=telegram&logoColor=white)](https://t.me/flyx_notify)
@@ -17,7 +17,7 @@ Manage servers, multi-kernel proxy nodes, relay tunnels, subscription distributi
 
 [简体中文](README.md) · **English**
 
-[🚀 Live Demo (Admin & User Views)](https://kure29.github.io/flyx/demo/) · [📖 Documentation](https://kure29.github.io/flyx/) · [⚡ Quick Start](https://kure29.github.io/flyx/guide/getting-started) · [📦 Releases](https://github.com/kure29/flyx/releases)
+[🚀 Live Demo (Admin & User Views)](https://Fyzzp0o0.github.io/FLYX/demo/) · [📖 Documentation](https://Fyzzp0o0.github.io/FLYX/) · [⚡ Quick Start](https://Fyzzp0o0.github.io/FLYX/guide/getting-started) · [📦 Releases](https://github.com/Fyzzp0o0/FLYX/releases)
 
 <br />
 
@@ -77,7 +77,7 @@ Manage servers, multi-kernel proxy nodes, relay tunnels, subscription distributi
 ### 1. Install the Panel (bare-metal systemd deployment, no Docker)
 
 ```bash
-curl -L https://github.com/kure29/flyx/releases/latest/download/panel_install.sh -o panel_install.sh && chmod +x panel_install.sh && ./panel_install.sh
+curl -L https://github.com/Fyzzp0o0/FLYX/releases/latest/download/panel_install.sh -o panel_install.sh && chmod +x panel_install.sh && ./panel_install.sh
 ```
 
 Select `1. Install Panel` (database: local PostgreSQL / existing PostgreSQL / SQLite). The script:
@@ -95,7 +95,7 @@ Open **Servers → New Server** in the panel and run the generated install comma
 
 ### 3. Try the Live Demo
 
-No installation needed — open the **[FLYX Live Demo](https://kure29.github.io/flyx/demo/)** and use the floating demo card to switch between **Administrator / User** views and **Chinese / English** in real time.
+No installation needed — open the **[FLYX Live Demo](https://Fyzzp0o0.github.io/FLYX/demo/)** and use the floating demo card to switch between **Administrator / User** views and **Chinese / English** in real time.
 
 ---
 
