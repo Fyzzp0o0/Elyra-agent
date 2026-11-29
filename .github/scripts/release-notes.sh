@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # Prints the GitHub Release notes for a version: its section of
 # doc/changelog.md (or, when it has none, the commits since the previous
-# release), the images and the install commands.
+# release), the release assets and the install commands.
 #
-# Usage: release-notes.sh VERSION REPO IMAGE_PREFIX [SHA]
+# Usage: release-notes.sh VERSION REPO ASSET_PREFIX [SHA]
 #   REPO          owner/name, e.g. kure29/flyx
-#   IMAGE_PREFIX  registry/owner, e.g. ghcr.io/kure29
+#   ASSET_PREFIX  release download base, e.g. https://github.com/kure29/flyx
 #   SHA           the commit being released (default HEAD)
 set -euo pipefail
 
 VERSION="$1"
 REPO="$2"
-IMAGE_PREFIX="$3"
+ASSET_PREFIX="$3"
 SHA="${4:-HEAD}"
 CHANGELOG="${CHANGELOG:-doc/changelog.md}"
 
@@ -50,15 +50,13 @@ if [ -n "$prev" ]; then
 fi
 
 cat <<EOF
-## 📦 Docker Images
+## 📦 发布资源（systemd 裸机部署）
 
-\`\`\`bash
-# Backend
-docker pull $IMAGE_PREFIX/flyx-panel-backend:$VERSION
-
-# Frontend
-docker pull $IMAGE_PREFIX/flyx-panel-frontend:$VERSION
-\`\`\`
+- \`paneld-linux-amd64\` / \`paneld-linux-arm64\` —— 面板后端二进制（含内置状态页主题）
+- \`flyx-frontend.tar.gz\` —— 面板前端静态资源
+- \`gost-amd64\` / \`gost-arm64\` —— 节点 Agent 二进制
+- \`panel_install.sh\` —— 面板安装 / 维护脚本（systemd + nginx + PostgreSQL/SQLite）
+- \`install.sh\` —— 节点 Agent 安装脚本（systemd / OpenRC）
 
 ## 🚀 Quick Install
 

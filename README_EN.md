@@ -74,19 +74,24 @@ Manage servers, multi-kernel proxy nodes, relay tunnels, subscription distributi
 
 ## 🚀 Quick Deployment
 
-### 1. Install the Panel (Docker required)
+### 1. Install the Panel (bare-metal systemd deployment, no Docker)
 
 ```bash
 curl -L https://github.com/kure29/flyx/releases/latest/download/panel_install.sh -o panel_install.sh && chmod +x panel_install.sh && ./panel_install.sh
 ```
 
-Select `1. Install Panel`, then visit `http://<SERVER_IP>:6366`:
+Select `1. Install Panel` (database: local PostgreSQL / existing PostgreSQL / SQLite). The script:
+- Deploys the backend binary to `/opt/flyx-panel/bin/paneld` and registers a `flyx-panel.service` systemd unit
+- Serves the frontend with nginx, reverse-proxying `/api` to the backend
+- Creates the database, generates `JWT_SECRET`, and runs health checks
+
+Then visit `http://<SERVER_IP>:6366`:
 - Default credentials: `admin_user` / `admin_user` (you will be prompted to change them on first sign-in)
-- Future upgrades can be triggered directly from **Settings → System & Upgrade**
+- Future upgrades can be triggered directly from **Settings → System & Upgrade** (new binary + frontend bundle, SHA256-verified, automatic rollback on failure)
 
 ### 2. Connect Servers (Node Agent)
 
-Open **Servers → New Server** in the panel and run the generated install command on your target Linux server (supports both `systemd` and Docker container deployment).
+Open **Servers → New Server** in the panel and run the generated install command on your target Linux server (installed as a systemd / OpenRC service, no Docker).
 
 ### 3. Try the Live Demo
 

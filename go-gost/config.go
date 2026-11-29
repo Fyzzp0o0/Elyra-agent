@@ -47,8 +47,9 @@ func LoadConfig(configPath string) (*Config, error) {
 }
 
 // ApplyEnvConfig writes FLYX_AGENT_ADDR and FLYX_AGENT_SECRET (with legacy aliases) into the
-// config file, creating it when missing. The Docker image is configured this
-// way; the ports the panel stored in the file are kept.
+// config file, creating it when missing. Installations that pass the address
+// and secret through environment variables are configured this way; the
+// ports the panel stored in the file are kept.
 func ApplyEnvConfig(configPath string) error {
 	addr := identity.Env("FLYX_AGENT_ADDR", "FLUX_AGENT_ADDR")
 	secret := identity.Env("FLYX_AGENT_SECRET", "FLUX_AGENT_SECRET")

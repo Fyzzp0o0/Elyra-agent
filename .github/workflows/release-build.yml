@@ -1,0 +1,358 @@
+name: Build Release Assets
+
+env:
+  VERSION: "2.0.7-beta"  # 分支推送时使用的默认版本
+
+on:
+  push:
+    tags:
+      - '[0-9]*'  # 匹配 3.11.0, 3.11.0-beta 等格式
+  # 手动发版：在 Actions 页面填写版本号，release 时会在当前提交上创建同名 tag
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号（如 3.12.0，不带 v）'
+        required: true
+        type: string
+
+jobs:
+  check-version:
+    name: Check Version and Decide Build
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      should_build: ${{ steps.version.outputs.should_build }}
+      should_build_gost: ${{ steps.version.outputs.should_build_gost }}
+      is_tag: ${{ steps.version.outputs.is_tag }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Determine version and build strategy
+        id: version
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" || "${{ github.ref_type }}" == "tag" ]]; then
+            # Tag 或手动触发：使用 tag 名 / 填写的版本号，全量构建并发版
+            VERSION="${{ github.ref_type == 'tag' && github.ref_name || inputs.version }}"
+            if [[ ! "$VERSION" =~ ^[0-9][0-9A-Za-z.-]*$ ]]; then
+              echo "::error::版本号必须以数字开头，例如 3.12.0"
+              exit 1
+            fi
+            echo "🏷️ Release version: $VERSION"
+            echo "version=$VERSION" >> $GITHUB_OUTPUT
+            echo "is_tag=true" >> $GITHUB_OUTPUT
+            echo "should_build=true" >> $GITHUB_OUTPUT
+            echo "should_build_gost=true" >> $GITHUB_OUTPUT
+          else
+            # 分支触发：使用 env.VERSION，检查是否需要构建
+            VERSION="${{ env.VERSION }}"
+            echo "🌿 Branch trigger detected, using version: $VERSION"
+            echo "version=$VERSION" >> $GITHUB_OUTPUT
+            echo "is_tag=false" >> $GITHUB_OUTPUT
+
+            # 检查 tag 是否已存在
+            if git rev-parse "$VERSION" >/dev/null 2>&1; then
+              echo "Tag $VERSION already exists"
+              echo "should_build=false" >> $GITHUB_OUTPUT
+
+              # 检查 go-gost 目录是否有变化
+              TAG_COMMIT=$(git rev-list -n 1 "$VERSION")
+              if git diff --quiet --ignore-all-space --ignore-blank-lines $TAG_COMMIT HEAD -- go-gost/ 2>/dev/null; then
+                echo "✅ GOST files unchanged since tag"
+                echo "should_build_gost=false" >> $GITHUB_OUTPUT
+              else
+                echo "🔄 Detected changes in go-gost directory"
+                git diff --stat $TAG_COMMIT HEAD -- go-gost/ || true
+                echo "should_build_gost=true" >> $GITHUB_OUTPUT
+              fi
+            else
+              echo "Tag $VERSION does not exist, will build all components"
+              echo "should_build=true" >> $GITHUB_OUTPUT
+              echo "should_build_gost=true" >> $GITHUB_OUTPUT
+            fi
+          fi
+
+  build-gost:
+    name: Build & Compress GOST Binary
+    needs: check-version
+    if: needs.check-version.outputs.should_build_gost == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.25'
+
+      - name: Cache Go modules
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ runner.os }}-go-gost-${{ hashFiles('go-gost/go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-go-gost-
+
+      - name: Install UPX
+        run: |
+          wget -q https://github.com/upx/upx/releases/download/v4.2.1/upx-4.2.1-amd64_linux.tar.xz
+          tar -xf upx-4.2.1-amd64_linux.tar.xz
+          sudo mv upx-4.2.1-amd64_linux/upx /usr/local/bin/
+          rm -rf upx-4.2.1-amd64_linux*
+
+      - name: Build GOST binary (AMD64)
+        working-directory: ./go-gost
+        run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w -X main.version=${{ needs.check-version.outputs.version }}" -o gost-amd64
+
+      - name: Build GOST binary (ARM64)
+        working-directory: ./go-gost
+        run: CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="-s -w -X main.version=${{ needs.check-version.outputs.version }}" -o gost-arm64
+
+      - name: Compress with UPX
+        working-directory: ./go-gost
+        run: |
+          upx --best --lzma gost-amd64
+          upx --best --lzma gost-arm64
+
+      - name: Generate SHA256 checksums
+        working-directory: ./go-gost
+        run: |
+          sha256sum gost-amd64 > gost-amd64.sha256
+          sha256sum gost-arm64 > gost-arm64.sha256
+
+      - name: Upload GOST AMD64 artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: gost-binary-amd64
+          path: ./go-gost/gost-amd64
+          retention-days: 1
+
+      - name: Upload GOST ARM64 artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: gost-binary-arm64
+          path: ./go-gost/gost-arm64
+          retention-days: 1
+
+      - name: Upload GOST AMD64 checksum artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: gost-checksum-amd64
+          path: ./go-gost/gost-amd64.sha256
+          retention-days: 1
+
+      - name: Upload GOST ARM64 checksum artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: gost-checksum-arm64
+          path: ./go-gost/gost-arm64.sha256
+          retention-days: 1
+
+  build-panel-binaries:
+    name: Build Panel Backend Binaries (with status theme)
+    needs: check-version
+    if: needs.check-version.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.25'
+
+      - name: Cache Go dependencies
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ runner.os }}-go-backend-${{ hashFiles('go-backend/go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-go-backend-
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
+      - name: Install pnpm
+        run: npm install -g pnpm@10.28.1
+
+      - name: Build the status page theme into the backend
+        working-directory: ./go-backend
+        run: make status-theme
+
+      - name: Build panel binary (AMD64)
+        working-directory: ./go-backend
+        run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w -X go-backend/internal/http/handler.githubRepo=${{ github.repository }}" -o paneld-linux-amd64 ./cmd/paneld
+
+      - name: Build panel binary (ARM64)
+        working-directory: ./go-backend
+        run: CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="-s -w -X go-backend/internal/http/handler.githubRepo=${{ github.repository }}" -o paneld-linux-arm64 ./cmd/paneld
+
+      - name: Generate SHA256 checksums
+        working-directory: ./go-backend
+        run: |
+          sha256sum paneld-linux-amd64 > paneld-linux-amd64.sha256
+          sha256sum paneld-linux-arm64 > paneld-linux-arm64.sha256
+
+      - name: Upload panel binaries and checksums
+        uses: actions/upload-artifact@v6
+        with:
+          name: panel-binaries
+          path: |
+            ./go-backend/paneld-linux-amd64
+            ./go-backend/paneld-linux-arm64
+            ./go-backend/paneld-linux-amd64.sha256
+            ./go-backend/paneld-linux-arm64.sha256
+          retention-days: 1
+
+  build-frontend-dist:
+    name: Build Frontend Static Bundle
+    needs: check-version
+    if: needs.check-version.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
+      - name: Install pnpm
+        run: npm install -g pnpm@10.28.1
+
+      - name: Prepare build args
+        run: |
+          VERSION="${{ needs.check-version.outputs.version }}"
+          {
+            echo "VITE_GITHUB_REPO=https://github.com/${{ github.repository }}"
+            echo "VITE_APP_VERSION=$VERSION"
+          } > ./vite-frontend/.env.production
+
+      - name: Build the frontend
+        working-directory: ./vite-frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run build
+
+      - name: Pack the dist bundle
+        run: |
+          tar -czf flyx-frontend.tar.gz -C vite-frontend/dist .
+          sha256sum flyx-frontend.tar.gz > flyx-frontend.tar.gz.sha256
+
+      - name: Upload frontend bundle
+        uses: actions/upload-artifact@v6
+        with:
+          name: frontend-dist
+          path: |
+            ./flyx-frontend.tar.gz
+            ./flyx-frontend.tar.gz.sha256
+          retention-days: 1
+
+  create-release:
+    name: Create Release (Tag Only)
+    needs: [check-version, build-gost, build-panel-binaries, build-frontend-dist]
+    if: needs.check-version.outputs.is_tag == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # Tags and history for the release notes (commits since the
+          # previous release when the changelog has no entry).
+          fetch-depth: 0
+
+      - name: Download GOST binaries
+        uses: actions/download-artifact@v7
+        with:
+          pattern: gost-binary-*
+          path: ./artifacts
+          merge-multiple: true
+
+      - name: Download GOST checksums
+        uses: actions/download-artifact@v7
+        with:
+          pattern: gost-checksum-*
+          path: ./artifacts
+          merge-multiple: true
+
+      - name: Download panel binaries
+        uses: actions/download-artifact@v7
+        with:
+          name: panel-binaries
+          path: ./artifacts
+
+      - name: Download frontend bundle
+        uses: actions/download-artifact@v7
+        with:
+          name: frontend-dist
+          path: ./artifacts
+
+      - name: Prepare release files
+        run: |
+          VERSION="${{ needs.check-version.outputs.version }}"
+          REPO="${{ github.repository }}"
+
+          # 复制并修改安装脚本
+          cp install.sh ./artifacts/install.sh
+          cp panel_install.sh ./artifacts/panel_install.sh
+
+          # 替换仓库地址和版本号
+          # Point the installers at this repository's releases, whatever
+          # upstream name the checked-in scripts carry.
+          sed -i -E "s|^REPO=\"[^\"]*\"|REPO=\"${REPO}\"|" ./artifacts/install.sh ./artifacts/panel_install.sh
+          grep -q "^REPO=\"${REPO}\"" ./artifacts/install.sh && grep -q "^REPO=\"${REPO}\"" ./artifacts/panel_install.sh
+          sed -i "s|2.0.7-beta|${VERSION}|g" ./artifacts/install.sh
+          sed -i "s|2.0.7-beta|${VERSION}|g" ./artifacts/panel_install.sh
+
+          # 注入固定版本号，使从 Release 页下载的脚本只安装该版本
+          sed -i "s|^PINNED_VERSION=\"\"|PINNED_VERSION=\"${VERSION}\"|" ./artifacts/install.sh
+          sed -i "s|^PINNED_VERSION=\"\"|PINNED_VERSION=\"${VERSION}\"|" ./artifacts/panel_install.sh
+
+      - name: Create Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="${{ needs.check-version.outputs.version }}"
+
+          # 更新内容取自 doc/changelog.md 里这个版本的一节，没有时列出上个版本以来的提交
+          .github/scripts/release-notes.sh "${VERSION}" "${{ github.repository }}" \
+            "https://github.com/${{ github.repository }}" "${{ github.sha }}" > release-notes.md
+          cat release-notes.md
+
+          # 创建 release
+          gh release create "${VERSION}" \
+            --target "${{ github.sha }}" \
+            --title "Release ${VERSION}" \
+            --notes-file release-notes.md \
+            --repo ${{ github.repository }}
+
+          # 上传所有文件到 release
+          echo "📤 上传 GOST 二进制文件..."
+          gh release upload "${VERSION}" ./artifacts/gost-amd64 --clobber
+          gh release upload "${VERSION}" ./artifacts/gost-arm64 --clobber
+
+          echo "📤 上传 GOST 校验文件..."
+          gh release upload "${VERSION}" ./artifacts/gost-amd64.sha256 --clobber
+          gh release upload "${VERSION}" ./artifacts/gost-arm64.sha256 --clobber
+
+          echo "📤 上传面板二进制与校验文件..."
+          gh release upload "${VERSION}" ./artifacts/paneld-linux-amd64 --clobber
+          gh release upload "${VERSION}" ./artifacts/paneld-linux-arm64 --clobber
+          gh release upload "${VERSION}" ./artifacts/paneld-linux-amd64.sha256 --clobber
+          gh release upload "${VERSION}" ./artifacts/paneld-linux-arm64.sha256 --clobber
+
+          echo "📤 上传前端静态包..."
+          gh release upload "${VERSION}" ./artifacts/flyx-frontend.tar.gz --clobber
+          gh release upload "${VERSION}" ./artifacts/flyx-frontend.tar.gz.sha256 --clobber
+
+          echo "📤 上传安装脚本..."
+          gh release upload "${VERSION}" ./artifacts/install.sh --clobber
+          gh release upload "${VERSION}" ./artifacts/panel_install.sh --clobber

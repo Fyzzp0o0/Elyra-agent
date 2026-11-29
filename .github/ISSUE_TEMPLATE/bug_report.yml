@@ -54,8 +54,8 @@ body:
     attributes:
       label: 面板部署方式
       options:
-        - Docker（安装脚本）
-        - Docker（自己写的 compose）
+        - systemd（panel_install.sh 安装脚本）
+        - 手动部署
         - 直接运行二进制
         - 其他
   - type: input
@@ -84,7 +84,7 @@ body:
     attributes:
       label: 日志
       description: |
-        面板：`docker compose logs --tail 200 backend`
+        面板：`journalctl -u flyx-panel -n 200`
         节点 agent：`journalctl -u flyx-agent -u flux_agent -n 200 --no-pager`
         内核日志：落地 → 内核 → 日志
       render: text

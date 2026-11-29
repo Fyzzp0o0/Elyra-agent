@@ -49,11 +49,11 @@ FLYX — traffic forwarding panel: Go admin API + Vite/React UI + Go agent.
 - **GORM models**: always define `TableName()` (GORM pluralizes by default).
 - **GORM tags**: no `type:jsonb` or `type:serial` (SQLite incompatible).
 - **Commits**: commit under the git identity of the person you are working for — whoever makes the change is the author. Never set `user.name` / `user.email` to someone else (e.g. the repo owner) and never impersonate another contributor. Don't add AI `Co-Authored-By` trailers (e.g. `Co-Authored-By: Claude …`), and don't use an AI tool's identity as the commit author.
-- **Go versions**: `go.mod` says 1.25.0 for all three modules; CI and the Docker images build with Go 1.25.
+- **Go versions**: `go.mod` says 1.25.0 for all three modules; CI and the release builds use Go 1.25.
 
 ## Releases
 
-- Before triggering a release (`docker-build.yml`, input `version`), add a `## <version>` section to `doc/changelog.md` (Chinese, user-facing, date line under the heading, a **升级** line when node agents must be upgraded) and merge it: the release notes take that section, falling back to the commit list since the previous tag (`.github/scripts/release-notes.sh`).
+- Before triggering a release (`release-build.yml`, input `version`), add a `## <version>` section to `doc/changelog.md` (Chinese, user-facing, date line under the heading, a **升级** line when node agents must be upgraded) and merge it: the release notes take that section, falling back to the commit list since the previous tag (`.github/scripts/release-notes.sh`).
 - **Sync docs, README, and online demo on every release**:
   - **Docs (`doc/`)**: update `doc/changelog.md`, `doc/index.md`, and any affected guide pages in `doc/guide/` so user documentation reflects new or changed features; verify with `(cd doc && npm run build)`.
   - **README (`README.md` & `README_EN.md`)**: keep both Chinese and English READMEs aligned with current features, screenshots (`doc/public/screenshots/` when major UI changes), and version notes.
@@ -76,7 +76,7 @@ FLYX — traffic forwarding panel: Go admin API + Vite/React UI + Go agent.
 
 - `vite-frontend` uses `rolldown-vite` (Rust bundler), not standard Vite.
 - `vite.config.ts`: PWA via `vite-plugin-pwa`; build uses default minify and treeshake, no sourcemaps.
-- The backend image is built from the repo root (`docker build -f go-backend/Dockerfile .`, ignore file `go-backend/Dockerfile.dockerignore`): a Node stage builds the status theme, which `go:embed` picks up from `internal/statustheme/builtin/dist` (git-ignored; a plain `go build` serves a "not built" notice at `/status/`).
+- The release backend binary is built from `go-backend` after `make status-theme` (a Node stage builds the theme, which `go:embed` picks up from `internal/statustheme/builtin/dist`; git-ignored, a plain `go build` serves a "not built" notice at `/status/`). The systemd deployment runs the binary at `/opt/flyx-panel/bin/paneld` with `.env` as `EnvironmentFile`.
 - SQLite: existing `node` / `tunnel` / `forward` tables are not AutoMigrated; `prepareSQLiteLegacyColumns` adds any model field missing from them.
 - CI builds `go-gost` with `CGO_ENABLED=0` then compresses with UPX `--best --lzma`.
-- The release also pushes the node agent image `ghcr.io/<owner>/flyx-agent` from `go-gost/docker/` (same UPX binaries). In the container (`FLYX_AGENT_CONTAINER=1` (legacy `FLUX_AGENT_CONTAINER` accepted)) there is no systemd: upgrade/rollback swap the running agent binary (`/etc/flyx-agent/flyx-agent` for new installs, legacy path retained for upgrades) and stop the agent so the restart policy brings it back.
+- The release also ships the agent binaries `gost-amd64` / `gost-arm64` (UPX-compressed) installed by `install.sh` as a systemd (or OpenRC) service. Upgrade/rollback swap the running agent binary (`/etc/flyx-agent/flyx-agent` for new installs, legacy path retained for upgrades) and restart the service.

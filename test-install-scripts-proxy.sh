@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+export LANG=en_US.UTF-8
 
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
@@ -408,22 +409,22 @@ test_panel_install_script_can_disable_proxy() (
     "panel_install.sh should bypass the proxy after disabling it"
 )
 
-test_panel_install_script_recomputes_compose_urls_after_prompt() (
+test_panel_install_script_recomputes_release_urls_after_prompt() (
   set -euo pipefail
   load_script_without_main "$ROOT_DIR/panel_install.sh"
 
   PROXY_ENABLED=""
   PROXY_URL=""
-  DOCKER_COMPOSEV4_URL=""
-  DOCKER_COMPOSEV6_URL=""
 
   ask_proxy_config >/dev/null < <(printf 'n\n')
-  ensure_compose_urls_initialized
+
+  local actual
+  actual=$(release_asset_url "v-test" "paneld-linux-amd64")
 
   assert_equals \
-    "https://github.com/${REPO}/releases/download/${RESOLVED_VERSION}/docker-compose-v4.yml" \
-    "$DOCKER_COMPOSEV4_URL" \
-    "panel_install.sh should build the compose URL after the interactive proxy choice"
+    "https://github.com/${REPO}/releases/download/v-test/paneld-linux-amd64" \
+    "$actual" \
+    "panel_install.sh should build the release URL after the interactive proxy choice"
 )
 
 test_update_panel_asks_for_proxy_config() (
@@ -436,136 +437,168 @@ test_update_panel_asks_for_proxy_config() (
   ask_proxy_config() {
     ask_called="1"
     PROXY_ENABLED="false"
-    DOCKER_COMPOSEV4_URL=""
-    DOCKER_COMPOSEV6_URL=""
   }
 
-  check_docker() {
-    DOCKER_CMD="true"
-  }
-
-  resolve_panel_deployment() {
+  resolve_deploy_dir() {
     calls+=" resolve"
-    PANEL_DEPLOY_DIR=$(mktemp -d)
+    DEPLOY_DIR=$(mktemp -d)
+    mkdir -p "$DEPLOY_DIR/bin"
+    touch "$DEPLOY_DIR/bin/paneld"
+    printf 'JWT_SECRET=test\nFLYX_VERSION=1.0.0\nBACKEND_PORT=6365\n' > "$DEPLOY_DIR/.env"
   }
 
-  validate_panel_update_environment() {
-    calls+=" validate-current"
-  }
-
-  get_current_db_type() {
-    echo "sqlite"
-  }
-
-  resolve_latest_release_tag() {
+  resolve_version() {
     echo "v-test"
   }
 
-  download_panel_update_compose() {
-    calls+=" download"
-    UPDATE_COMPOSE_CANDIDATE="candidate"
+  get_env_var() {
+    if [[ "$2" == "FLYX_VERSION" ]]; then
+      echo "1.0.0"
+      return
+    fi
+    if [[ "$2" == "BACKEND_PORT" ]]; then
+      echo "6365"
+      return
+    fi
+    echo ""
   }
 
-  validate_panel_update_compose() {
-    calls+=" validate-new"
+  systemctl() {
+    calls+=" systemctl:$1"
+    return 0
   }
 
-  create_panel_update_backup() {
-    calls+=" backup"
-    UPDATE_BACKUP_DIR="backup"
+  stage_panel_files() {
+    calls+=" stage"
   }
 
-  pull_panel_update_images() {
-    calls+=" pull"
+  upsert_env_var() {
+    calls+=" env"
+    return 0
   }
 
-  activate_panel_update_files() {
-    calls+=" activate"
+  wait_for_backend_healthy() {
+    calls+=" wait"
+    return 0
   }
-
-  start_panel_after_update() {
-    calls+=" start"
-  }
-
-  check_ipv6_support() { return 1; }
 
   update_panel >/dev/null
 
   assert_equals "1" "$ask_called" "update_panel should ask for proxy config before downloading"
   assert_equals \
-    "https://github.com/${REPO}/releases/download/v-test/docker-compose-v4.yml" \
-    "$DOCKER_COMPOSEV4_URL" \
-    "update_panel should honor the prompted proxy choice"
-  assert_equals \
-    " resolve validate-current download validate-new backup pull activate start" \
+    " resolve systemctl:stop stage env systemctl:start wait" \
     "$calls" \
-    "update_panel should validate, back up, and pull before activating the update"
+    "update_panel should stop, stage, restart, and wait for health in order"
 )
 
-test_resolve_panel_deployment_uses_container_labels() (
+test_write_panel_env_sets_postgres() (
   set -euo pipefail
   load_script_without_main "$ROOT_DIR/panel_install.sh"
 
-  local expected_dir
-  expected_dir=$(mktemp -d)
-  expected_dir=$(cd "$expected_dir" && pwd -P)
-  printf 'JWT_SECRET=test\nBACKEND_PORT=6365\nFRONTEND_PORT=6366\nDB_TYPE=sqlite\n' > "$expected_dir/.env"
-  printf 'services: {}\n' > "$expected_dir/docker-compose.yml"
-
-  unset PANEL_DEPLOY_DIR COMPOSE_PROJECT_NAME
-  PANEL_BACKEND_CONTAINER=flux-panel-backend
-  docker() {
-    if [[ "$1" == "inspect" && "$2" == "-f" ]]; then
-      case "$3" in
-        *working_dir*) printf '%s\n' "$expected_dir" ;;
-        *) printf '%s\n' "flvx-panel" ;;
-      esac
-    fi
-  }
-
-  resolve_panel_deployment >/dev/null
-
-  assert_equals "$expected_dir" "$PANEL_DEPLOY_DIR" "update should discover the Compose working directory from container labels"
-  assert_equals "flvx-panel" "$COMPOSE_PROJECT_NAME" "update should preserve the existing Compose project name"
-  assert_equals "$expected_dir" "$(pwd -P)" "update should run from the discovered deployment directory"
-)
-
-test_validate_panel_update_environment_rejects_empty_required_values() (
-  set -euo pipefail
-  load_script_without_main "$ROOT_DIR/panel_install.sh"
-
-  local deploy_dir rc="0"
+  local deploy_dir env_file
   deploy_dir=$(mktemp -d)
-  printf 'JWT_SECRET=\nBACKEND_PORT=6365\nFRONTEND_PORT=6366\nDB_TYPE=sqlite\n' > "$deploy_dir/.env"
-  printf 'services: {}\n' > "$deploy_dir/docker-compose.yml"
-  cd "$deploy_dir"
-  DOCKER_CMD="true"
+  DEPLOY_DIR="$deploy_dir"
+  DATABASE_URL="postgres://flyx_panel:secret@127.0.0.1:5432/flyx_panel?sslmode=disable"
 
-  validate_panel_update_environment >/dev/null || rc="$?"
+  write_panel_env "postgres" "6365" "6366" "v-test"
 
-  assert_equals "1" "$rc" "update should reject an empty JWT secret before touching the running service"
+  env_file="$deploy_dir/.env"
+  assert_equals "postgres" "$(get_env_var "$env_file" "DB_TYPE")" "DB_TYPE should be postgres"
+  assert_equals \
+    "postgres://flyx_panel:secret@127.0.0.1:5432/flyx_panel?sslmode=disable" \
+    "$(get_env_var "$env_file" "DATABASE_URL")" \
+    "DATABASE_URL should be written"
+  assert_equals "v-test" "$(get_env_var "$env_file" "FLYX_VERSION")" "FLYX_VERSION should be written"
+  if [[ "$(get_env_var "$env_file" "DB_PATH")" != "$deploy_dir/data/gost.db" ]]; then
+    fail "DB_PATH should point into the deploy dir"
+  fi
+  if [[ -z "$(get_env_var "$env_file" "JWT_SECRET")" ]]; then
+    fail "JWT_SECRET should be generated"
+  fi
 )
 
-test_backup_sqlite_for_update_pauses_copies_and_unpauses() (
+test_write_panel_env_sets_sqlite() (
   set -euo pipefail
   load_script_without_main "$ROOT_DIR/panel_install.sh"
 
-  local destination calls log_path
-  destination=$(mktemp -d)/sqlite
-  log_path=$(mktemp)
-  PANEL_BACKEND_CONTAINER="flux-panel-backend"
-  docker() {
-    if [[ "$1" == "inspect" ]]; then
-      printf 'true\n'
+  local deploy_dir env_file
+  deploy_dir=$(mktemp -d)
+  DEPLOY_DIR="$deploy_dir"
+
+  write_panel_env "sqlite" "6365" "6366" "v-test"
+
+  env_file="$deploy_dir/.env"
+  assert_equals "sqlite" "$(get_env_var "$env_file" "DB_TYPE")" "DB_TYPE should be sqlite"
+  assert_equals \
+    "$deploy_dir/data/gost.db" \
+    "$(get_env_var "$env_file" "DB_PATH")" \
+    "DB_PATH should point into the deploy dir"
+  if grep -q "^DATABASE_URL=" "$env_file"; then
+    fail "DATABASE_URL should be removed for sqlite"
+  fi
+)
+
+test_upsert_env_var_replaces_and_preserves() (
+  set -euo pipefail
+  load_script_without_main "$ROOT_DIR/panel_install.sh"
+
+  local env_file
+  env_file=$(mktemp)
+  printf 'JWT_SECRET=keep\nOLD=1\n' > "$env_file"
+
+  upsert_env_var "$env_file" "OLD" "2"
+  upsert_env_var "$env_file" "NEW" "3"
+
+  assert_equals "2" "$(get_env_var "$env_file" "OLD")" "existing key should be replaced"
+  assert_equals "3" "$(get_env_var "$env_file" "NEW")" "new key should be appended"
+  assert_equals "keep" "$(get_env_var "$env_file" "JWT_SECRET")" "unrelated keys must survive"
+)
+
+test_download_and_verify_rejects_bad_checksum() (
+  set -euo pipefail
+  load_script_without_main "$ROOT_DIR/panel_install.sh"
+
+  local dir rc="0"
+  dir=$(mktemp -d)
+  PROXY_ENABLED="false"
+
+  curl() {
+    if [[ "${@: -1}" == *".sha256" ]]; then
+      printf '0000000000000000000000000000000000000000000000000000000000000000  paneld-linux-amd64\n'
       return 0
     fi
-    printf ' %s' "$1" >> "$log_path"
+    printf 'fake-binary' > "${@: -2:1}"
   }
 
-  backup_sqlite_for_update "$destination" >/dev/null
-  calls=$(cat "$log_path")
+  download_and_verify "v-test" "paneld-linux-amd64" "$dir/paneld" || rc="$?"
 
-  assert_equals " pause cp unpause" "$calls" "SQLite backup should pause writes, copy the database volume, then resume the backend"
+  assert_equals "1" "$rc" "download_and_verify should reject a mismatched checksum"
+  if [[ -f "$dir/paneld" ]]; then
+    fail "mismatched download should be removed"
+  fi
+)
+
+test_download_and_verify_accepts_matching_checksum() (
+  set -euo pipefail
+  load_script_without_main "$ROOT_DIR/panel_install.sh"
+
+  local dir
+  dir=$(mktemp -d)
+  PROXY_ENABLED="false"
+
+  curl() {
+    if [[ "${@: -1}" == *".sha256" ]]; then
+      sha256sum "$dir/paneld" | awk '{print $1"  paneld-linux-amd64"}'
+      return 0
+    fi
+    printf 'fake-binary' > "${@: -2:1}"
+  }
+
+  download_and_verify "v-test" "paneld-linux-amd64" "$dir/paneld"
+
+  if [[ ! -f "$dir/paneld" ]]; then
+    fail "matching download should be kept"
+  fi
 )
 
 test_panel_install_script_accepts_proxy_url_env_without_prompt() (
@@ -631,11 +664,13 @@ test_install_agent_uses_openrc
 test_remove_agent_service_uses_openrc
 test_install_script_accepts_proxy_url_env_without_prompt
 test_panel_install_script_can_disable_proxy
-test_panel_install_script_recomputes_compose_urls_after_prompt
+test_panel_install_script_recomputes_release_urls_after_prompt
 test_update_panel_asks_for_proxy_config
-test_resolve_panel_deployment_uses_container_labels
-test_validate_panel_update_environment_rejects_empty_required_values
-test_backup_sqlite_for_update_pauses_copies_and_unpauses
+test_write_panel_env_sets_postgres
+test_write_panel_env_sets_sqlite
+test_upsert_env_var_replaces_and_preserves
+test_download_and_verify_rejects_bad_checksum
+test_download_and_verify_accepts_matching_checksum
 test_panel_install_script_uses_default_proxy
 test_panel_install_script_accepts_proxy_url_env_without_prompt
 test_panel_install_script_defaults_proxy_on_eof

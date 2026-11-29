@@ -71,7 +71,7 @@ confirm_legacy_agent() {
   local etc_root="${AGENT_ETC_ROOT:-/etc}" confirm
   [[ ! -e "$INSTALL_DIR/config.json" && ! -e "$INSTALL_DIR/$AGENT_NAME" ]] || return 0
   [[ -e "$etc_root/flux_agent/config.json" || -e "$etc_root/flux_agent/flux_agent" ]] || return 0
-  echo "⚠️ 未找到 $INSTALL_DIR，但发现 $etc_root/flux_agent。"
+  echo "⚠️ 未找到 ${INSTALL_DIR}，但发现 ${etc_root}/flux_agent。"
   echo "   它可能是 3.4.0 之前的 FLYX agent，也可能属于 flux-panel / FLVX 等其他面板。"
   read -p "确认 $etc_root/flux_agent 是本面板的 FLYX agent 吗？(y/N): " confirm
   [[ "$confirm" == "y" || "$confirm" == "Y" ]] || return 0

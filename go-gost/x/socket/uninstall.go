@@ -64,7 +64,7 @@ func runAgentUninstall() {
 		if err := wipeDataDirForUninstall(dir, filepath.Base(uninstallBinaryPath())); err != nil {
 			fmt.Printf("⚠️ 清理数据目录失败: %v\n", err)
 		}
-		fmt.Println("✅ 已卸载。容器无法删除自己，请在宿主机上执行 docker rm -f 删除这个容器")
+		fmt.Println("✅ 已卸载。容器无法删除自己，请在宿主机上移除该容器")
 		uninstallExit(0)
 		return
 	}
