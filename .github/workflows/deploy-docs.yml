@@ -1,12 +1,6 @@
 name: Deploy Docs
+# 仅手动触发：仓库保持单分支（main），文档站按需发布（会自动创建 gh-pages）
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - 'doc/**'
-      - 'vite-frontend/**'
-      - '.github/workflows/deploy-docs.yml'
   workflow_dispatch:
 
 permissions:
