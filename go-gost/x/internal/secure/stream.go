@@ -25,6 +25,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"time"
 )
 
 // MaxChunkSize is the plaintext chunk size the reference implementation
@@ -218,3 +219,18 @@ func (s *Stream) readFrame() ([]byte, error) {
 	s.rctr++
 	return pt, nil
 }
+
+// net.Conn passthrough so a Stream can be used wherever the underlying
+// connection was expected.
+
+func (s *Stream) Close() error { return s.conn.Close() }
+
+func (s *Stream) LocalAddr() net.Addr { return s.conn.LocalAddr() }
+
+func (s *Stream) RemoteAddr() net.Addr { return s.conn.RemoteAddr() }
+
+func (s *Stream) SetDeadline(t time.Time) error { return s.conn.SetDeadline(t) }
+
+func (s *Stream) SetReadDeadline(t time.Time) error { return s.conn.SetReadDeadline(t) }
+
+func (s *Stream) SetWriteDeadline(t time.Time) error { return s.conn.SetWriteDeadline(t) }
