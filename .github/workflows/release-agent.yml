@@ -1,0 +1,182 @@
+name: Build Agent Release
+
+env:
+  VERSION: "0.0.0-dev" # 分支触发时使用的默认版本(实际发版用 tag 或手动)
+
+on:
+  push:
+    tags:
+      - 'agent-v[0-9]*' # Agent 版本线 tag,如 agent-v1.0.0
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Agent 版本号(如 1.0.0,不带 agent-v 前缀)'
+        required: true
+        type: string
+
+jobs:
+  check-version:
+    name: Check Version and Decide Build
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+      should_build: ${{ steps.version.outputs.should_build }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Determine version
+        id: version
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            VERSION="${{ inputs.version }}"
+            TAG="agent-v${VERSION}"
+          elif [[ "${{ github.ref_type }}" == "tag" ]]; then
+            TAG="${{ github.ref_name }}"
+            VERSION="${TAG#agent-v}"
+          else
+            echo "::error::仅支持 tag 或手动触发"
+            exit 1
+          fi
+          if [[ ! "$VERSION" =~ ^[0-9][0-9A-Za-z.-]*$ ]]; then
+            echo "::error::Agent 版本号必须以数字开头，例如 1.0.0"
+            exit 1
+          fi
+          echo "🏷️ Agent release: $TAG (version $VERSION)"
+          echo "tag=$TAG" >> $GITHUB_OUTPUT
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          echo "should_build=true" >> $GITHUB_OUTPUT
+
+  build-gost:
+    name: Build & Compress GOST Binary
+    needs: check-version
+    if: needs.check-version.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.25'
+
+      - name: Cache Go dependencies
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ runner.os }}-go-gost-${{ hashFiles('go-gost/go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-go-gost-
+
+      - name: Install UPX
+        run: |
+          wget -q https://github.com/upx/upx/releases/download/v4.2.1/upx-4.2.1-amd64_linux.tar.xz
+          tar -xf upx-4.2.1-amd64_linux.tar.xz
+          sudo mv upx-4.2.1-amd64_linux/upx /usr/local/bin/
+          rm -rf upx-4.2.1-amd64_linux*
+
+      - name: Build GOST binary (AMD64)
+        working-directory: ./go-gost
+        run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w -X main.version=${{ needs.check-version.outputs.version }}" -o gost-amd64
+
+      - name: Build GOST binary (ARM64)
+        working-directory: ./go-gost
+        run: CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="-s -w -X main.version=${{ needs.check-version.outputs.version }}" -o gost-arm64
+
+      - name: Compress with UPX
+        working-directory: ./go-gost
+        run: |
+          upx --best --lzma gost-amd64
+          upx --best --lzma gost-arm64
+
+      - name: Generate SHA256 checksums
+        working-directory: ./go-gost
+        run: |
+          sha256sum gost-amd64 > gost-amd64.sha256
+          sha256sum gost-arm64 > gost-arm64.sha256
+
+      - name: Upload GOST AMD64 artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: gost-binary-amd64
+          path: ./go-gost/gost-amd64
+
+      - name: Upload GOST ARM64 artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: gost-binary-arm64
+          path: ./go-gost/gost-arm64
+
+      - name: Upload GOST AMD64 checksum artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: gost-checksum-amd64
+          path: ./go-gost/gost-amd64.sha256
+
+      - name: Upload GOST ARM64 checksum artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: gost-checksum-arm64
+          path: ./go-gost/gost-arm64.sha256
+
+  create-release:
+    name: Create Agent Release
+    needs: [check-version, build-gost]
+    if: needs.check-version.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Download GOST binaries
+        uses: actions/download-artifact@v7
+        with:
+          pattern: gost-binary-*
+          path: ./artifacts
+          merge-multiple: true
+
+      - name: Download GOST checksums
+        uses: actions/download-artifact@v7
+        with:
+          pattern: gost-checksum-*
+          path: ./artifacts
+          merge-multiple: true
+
+      - name: Package install script
+        run: |
+          TAG="${{ needs.check-version.outputs.tag }}"
+          VERSION="${{ needs.check-version.outputs.version }}"
+          REPO="${{ github.repository }}"
+
+          cp install.sh ./artifacts/install.sh
+
+          sed -i -E "s|^REPO=\"[^\"]*\"|REPO=\"${REPO}\"|" ./artifacts/install.sh
+          grep -q "^REPO=\"${REPO}\"" ./artifacts/install.sh
+          sed -i "s|2.0.7-beta|${VERSION}|g" ./artifacts/install.sh
+          sed -i "s|^PINNED_VERSION=\"\"|PINNED_VERSION=\"${VERSION}\"|" ./artifacts/install.sh
+
+      - name: Create Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ needs.check-version.outputs.tag }}"
+          VERSION="${{ needs.check-version.outputs.version }}"
+
+          gh release create "${TAG}" \
+            --target "${{ github.sha }}" \
+            --title "Agent v${VERSION}" \
+            --notes "Agent 版本线独立发布(v${VERSION})。安装脚本固定该版本,升级请以面板「节点管理 → 升级 Agent」为准。" \
+            --repo ${{ github.repository }}
+
+          gh release upload "${TAG}" \
+            ./artifacts/gost-amd64 ./artifacts/gost-amd64.sha256 \
+            ./artifacts/gost-arm64 ./artifacts/gost-arm64.sha256 \
+            ./artifacts/install.sh \
+            --repo ${{ github.repository }}
