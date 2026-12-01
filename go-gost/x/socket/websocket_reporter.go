@@ -941,7 +941,8 @@ func isMutationCommand(commandType string) bool {
 		"addchains", "updatechains", "deletechains",
 		"addlimiters", "updatelimiters", "deletelimiters",
 		"addclimiters", "updateclimiters", "deleteclimiters",
-		"setprotocol", "upgradeagent", "rollbackagent", "reload":
+		"setprotocol", "upgradeagent", "rollbackagent", "reload",
+		"rotatesecret":
 		return true
 	default:
 		return false
@@ -999,6 +1000,11 @@ func (w *WebSocketReporter) routeCommand(ctx context.Context, cmd CommandMessage
 	case "DeleteChains":
 		err = w.handleDeleteChain(cmd.Data)
 		response.Type = "DeleteChainsResponse"
+
+	case "RotateSecret":
+		data, _ := cmd.Data.(map[string]interface{})
+		err = w.handleRotateSecret(data)
+		response.Type = "RotateSecretResponse"
 
 	// Limiter 相关命令
 	case "AddLimiters":
@@ -1451,8 +1457,9 @@ func (w *WebSocketReporter) handleUpgradeAgent(data interface{}) error {
 	}
 
 	var req struct {
-		DownloadURL string `json:"downloadUrl"`
-		ChecksumURL string `json:"checksumUrl"`
+		DownloadURL  string `json:"downloadUrl"`
+		ChecksumURL  string `json:"checksumUrl"`
+		SignatureURL string `json:"signatureUrl"`
 	}
 	if err := json.Unmarshal(jsonData, &req); err != nil {
 		return fmt.Errorf("解析升级参数失败: %v", err)
@@ -1464,6 +1471,7 @@ func (w *WebSocketReporter) handleUpgradeAgent(data interface{}) error {
 	// 替换架构占位符
 	downloadURL := strings.ReplaceAll(req.DownloadURL, "{ARCH}", runtime.GOARCH)
 	checksumURL := strings.ReplaceAll(req.ChecksumURL, "{ARCH}", runtime.GOARCH)
+	signatureURL := strings.ReplaceAll(req.SignatureURL, "{ARCH}", runtime.GOARCH)
 
 	w.sendUpgradeProgress("downloading", 0, "开始下载升级包...")
 	fmt.Printf("📦 开始下载升级包: %s\n", downloadURL)
@@ -1548,6 +1556,26 @@ func (w *WebSocketReporter) handleUpgradeAgent(data interface{}) error {
 						return fmt.Errorf("校验失败: 期望 %s, 实际 %s", expectedHash, actualHash)
 					}
 					fmt.Printf("✅ Checksum 校验通过: %s\n", actualHash)
+
+					// Ed25519 发布物验签(防篡改):签名覆盖校验和文件原文。
+					if signatureURL != "" {
+						sigResp, sErr := http.Get(signatureURL)
+						if sErr == nil {
+							sigBody, sErr := io.ReadAll(sigResp.Body)
+							sigResp.Body.Close()
+							if sErr == nil && len(sigBody) > 0 {
+								if !verifyReleaseSignature(checksumBody, sigBody) {
+									os.Remove(tmpPath)
+									return fmt.Errorf("发布物签名验证失败: 资产可能被篡改,已拒绝升级")
+								}
+								fmt.Println("✅ Ed25519 签名验证通过")
+							} else if sErr != nil {
+								fmt.Printf("⚠️ 签名下载失败: %v\n", sErr)
+							}
+						} else {
+							fmt.Printf("⚠️ 签名获取失败: %v\n", sErr)
+						}
+					}
 				}
 			}
 		}
@@ -2613,4 +2641,30 @@ func persistConfigSecret(newSecret string) error {
 		return err
 	}
 	return os.WriteFile("config.json", out, 0o600)
+}
+
+// handleRotateSecret applies a panel-issued secret rotation: persist the
+// new secret, swap the session cipher, then drop the current connection so
+// the reporter reconnects with the new credential.
+func (w *WebSocketReporter) handleRotateSecret(data map[string]interface{}) error {
+	secret, _ := data["secret"].(string)
+	secret = strings.TrimSpace(secret)
+	if secret == "" {
+		return fmt.Errorf("missing secret")
+	}
+	if secret == w.secret {
+		return nil
+	}
+	w.applySecretRotation(secret)
+	// 稍等命令响应送达面板,再断开旧会话触发重连。
+	go func() {
+		time.Sleep(500 * time.Millisecond)
+		w.connMutex.Lock()
+		if w.conn != nil {
+			_ = w.conn.Close()
+			w.connected = false
+		}
+		w.connMutex.Unlock()
+	}()
+	return nil
 }

@@ -162,6 +162,17 @@ jobs:
           sed -i "s|2.0.7-beta|${VERSION}|g" ./artifacts/install.sh
           sed -i "s|^PINNED_VERSION=\"\"|PINNED_VERSION=\"${VERSION}\"|" ./artifacts/install.sh
 
+      - name: Sign checksums (Ed25519)
+        env:
+          ED25519_SIGN_KEY: ${{ secrets.ED25519_SIGN_KEY }}
+        run: |
+          echo "$ED25519_SIGN_KEY" > /tmp/release-signing.pem
+          chmod 600 /tmp/release-signing.pem
+          for f in ./artifacts/*.sha256; do
+            openssl pkeyutl -sign -rawin -inkey /tmp/release-signing.pem -in "$f" -out "$f.sig"
+          done
+          ls -la ./artifacts/
+
       - name: Create Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -176,7 +187,7 @@ jobs:
             --repo ${{ github.repository }}
 
           gh release upload "${TAG}" \
-            ./artifacts/gost-amd64 ./artifacts/gost-amd64.sha256 \
-            ./artifacts/gost-arm64 ./artifacts/gost-arm64.sha256 \
+            ./artifacts/gost-amd64 ./artifacts/gost-amd64.sha256 ./artifacts/gost-amd64.sha256.sig \
+            ./artifacts/gost-arm64 ./artifacts/gost-arm64.sha256 ./artifacts/gost-arm64.sha256.sig \
             ./artifacts/install.sh \
             --repo ${{ github.repository }}
