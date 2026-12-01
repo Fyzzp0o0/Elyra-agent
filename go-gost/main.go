@@ -152,6 +152,9 @@ func main() {
 
 	p := &program{
 		startReporter: func() reporter {
+			if strings.TrimSpace(config.Bootstrap) != "" {
+				return socket.StartWebSocketReporterWithBootstrap(config.Addr, config.Secret, config.Bootstrap, config.Http, config.Tls, config.Socks, fullVersion)
+			}
 			return socket.StartWebSocketReporterWithConfig(config.Addr, config.Secret, config.Http, config.Tls, config.Socks, fullVersion)
 		},
 	}

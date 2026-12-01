@@ -354,9 +354,16 @@ json_escape() {
 
 write_agent_config() {
   local path="$1"
-  printf '{\n  "addr": "%s",\n  "secret": "%s"\n}\n' \
-    "$(json_escape "$SERVER_ADDR")" \
-    "$(json_escape "$SECRET")" > "$path"
+  if [[ -n "$BOOTSTRAP_TOKEN" ]]; then
+    # 一次性引导 Token:Agent 首连面板注册后换取长期 Secret。
+    printf '{\n  "addr": "%s",\n  "bootstrap": "%s"\n}\n' \
+      "$(json_escape "$SERVER_ADDR")" \
+      "$(json_escape "$BOOTSTRAP_TOKEN")" > "$path"
+  else
+    printf '{\n  "addr": "%s",\n  "secret": "%s"\n}\n' \
+      "$(json_escape "$SERVER_ADDR")" \
+      "$(json_escape "$SECRET")" > "$path"
+  fi
 }
 
 ensure_service_manager() {
@@ -581,10 +588,11 @@ get_config_params() {
 }
 
 # 解析命令行参数
-while getopts "a:s:" opt; do
+while getopts "a:s:t:" opt; do
   case $opt in
     a) SERVER_ADDR="$OPTARG" ;;
     s) SECRET="$OPTARG" ;;
+    t) BOOTSTRAP_TOKEN="$OPTARG" ;;
     *) echo "❌ 无效参数"; exit 1 ;;
   esac
 done

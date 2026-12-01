@@ -200,6 +200,7 @@ type WebSocketReporter struct {
 	connecting        bool               // 正在连接状态
 	connMutex         sync.Mutex         // 连接状态锁
 	aesCrypto         *crypto.AESCrypto  // AES加密器
+	bootstrap         string             // 一次性引导 Token(注册后清除)
 	tcpPingQueue      chan queuedTCPPing // TCP 探测由固定数量的 worker 执行
 	readCommandSem    chan struct{}      // 限制只读命令并发，避免诊断请求耗尽资源
 	mutationQueue     chan CommandMessage
@@ -214,6 +215,10 @@ var wsDial = func(dialer *websocket.Dialer, rawURL string, header http.Header) (
 // nodeSecretHeader carries the node secret in the WebSocket handshake
 // instead of the URL query, so it never lands in access logs or proxies.
 const nodeSecretHeader = "X-Flyx-Secret"
+
+// nodeBootstrapHeader carries the one-time bootstrap token used for first
+// registration (installed nodes are issued a long-term secret in return).
+const nodeBootstrapHeader = "X-Flyx-Bootstrap"
 
 // NewWebSocketReporter 创建一个新的WebSocket报告器
 func NewWebSocketReporter(serverURL string, secret string) *WebSocketReporter {
@@ -364,9 +369,19 @@ func (w *WebSocketReporter) connect() error {
 	dialer := *websocket.DefaultDialer
 	dialer.HandshakeTimeout = 10 * time.Second
 
-	conn, usedURL, err := dialWebSocketWithFallback(&dialer, candidates, http.Header{
-		nodeSecretHeader: []string{w.secret},
-	})
+	header := http.Header{}
+	if w.bootstrap != "" {
+		header.Set(nodeBootstrapHeader, w.bootstrap)
+	} else {
+		header.Set(nodeSecretHeader, w.secret)
+	}
+
+	conn, usedURL, resp, err := dialWebSocketWithFallback(&dialer, candidates, header)
+	if resp != nil {
+		if rotated := resp.Header.Get(nodeSecretHeader); rotated != "" && rotated != w.secret {
+			w.applySecretRotation(rotated)
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -412,13 +427,12 @@ func buildWebSocketCandidates(addr string, secret string, version string, http i
 	query := "/system-info?type=1&version=" + url.QueryEscape(version) +
 		"&http=" + strconv.Itoa(http) + "&tls=" + strconv.Itoa(tls) + "&socks=" + strconv.Itoa(socks)
 
-	// 连接策略:wss 优先、ws 兜底(面板未启用 TLS 的部署仍可回连)。
-	// Secret 已移出 URL 走握手 Header,不再落日志;传输加密依赖
-	// 面板侧启用 TLS(见 docs/release-versioning.md 安全章节)。
-	schemes := []string{"wss", "ws"}
+	// 面板已启用 TLS(n-ui.com 经 Cloudflare):默认纯 wss,不再明文
+	// 兜底;仅显式声明 ws/http 或回环地址的本地调试场景允许明文。
+	schemes := []string{"wss"}
 	if mappedScheme := mapToWebSocketScheme(explicitScheme); mappedScheme == "ws" {
 		schemes = []string{"ws"}
-	} else if preferredScheme == "ws" {
+	} else if preferredScheme == "ws" && (normalizedAddr == "localhost" || strings.HasPrefix(normalizedAddr, "127.") || strings.HasPrefix(normalizedAddr, "[::1]")) {
 		schemes = []string{"ws", "wss"}
 	}
 
@@ -473,9 +487,9 @@ func detectWebSocketScheme(rawURL string) string {
 	return ""
 }
 
-func dialWebSocketWithFallback(dialer *websocket.Dialer, candidates []string, header http.Header) (*websocket.Conn, string, error) {
+func dialWebSocketWithFallback(dialer *websocket.Dialer, candidates []string, header http.Header) (*websocket.Conn, string, *http.Response, error) {
 	if len(candidates) == 0 {
-		return nil, "", fmt.Errorf("WebSocket候选地址为空")
+		return nil, "", nil, fmt.Errorf("WebSocket候选地址为空")
 	}
 
 	var errs []string
@@ -485,7 +499,7 @@ func dialWebSocketWithFallback(dialer *websocket.Dialer, candidates []string, he
 			if i > 0 {
 				fmt.Printf("↪️ WebSocket已自动回退成功: %s\n", sanitizeWebSocketURL(targetURL))
 			}
-			return conn, targetURL, nil
+			return conn, targetURL, resp, nil
 		}
 		errMsg := formatWebSocketDialError(err, resp)
 		errs = append(errs, fmt.Sprintf("%s => %s", sanitizeWebSocketURL(targetURL), errMsg))
@@ -499,7 +513,7 @@ func dialWebSocketWithFallback(dialer *websocket.Dialer, candidates []string, he
 		}
 	}
 
-	return nil, "", fmt.Errorf("连接WebSocket失败（已尝试%d种协议）: %s", len(candidates), strings.Join(errs, " | "))
+	return nil, "", nil, fmt.Errorf("连接WebSocket失败（已尝试%d种协议）: %s", len(candidates), strings.Join(errs, " | "))
 }
 
 func sanitizeWebSocketURL(rawURL string) string {
@@ -1945,6 +1959,17 @@ func getConnectionInfo() ConnectionInfo {
 
 // StartWebSocketReporterWithConfig 使用配置字段启动WebSocket报告器
 func StartWebSocketReporterWithConfig(addr string, secret string, http int, tls int, socks int, version string) *WebSocketReporter {
+	return startWebSocketReporter(addr, secret, "", http, tls, socks, version)
+}
+
+// StartWebSocketReporterWithBootstrap 带一次性引导 Token 启动报告器:
+// 首次连接用 Token 注册,面板经升级响应头回传长期 Secret,Agent
+// 持久化后用于后续所有连接。
+func StartWebSocketReporterWithBootstrap(addr string, secret string, bootstrap string, http int, tls int, socks int, version string) *WebSocketReporter {
+	return startWebSocketReporter(addr, secret, bootstrap, http, tls, socks, version)
+}
+
+func startWebSocketReporter(addr string, secret string, bootstrap string, http int, tls int, socks int, version string) *WebSocketReporter {
 
 	// 构建初始 WebSocket URL
 	candidates := buildWebSocketCandidates(addr, secret, version, http, tls, socks, "")
@@ -1956,6 +1981,7 @@ func StartWebSocketReporterWithConfig(addr string, secret string, http int, tls 
 	// 保存 addr, secret, version 和协议能力供重连时使用
 	reporter.addr = addr
 	reporter.secret = secret
+	reporter.bootstrap = bootstrap
 	reporter.version = version
 	reporter.http = http
 	reporter.tls = tls
@@ -2539,4 +2565,52 @@ func (w *WebSocketReporter) processDurationInData(data interface{}) interface{} 
 	default:
 		return v
 	}
+}
+
+// applySecretRotation 持久化面板回传的长期 Secret 并切换当前会话加密器。
+func (w *WebSocketReporter) applySecretRotation(newSecret string) {
+	newSecret = strings.TrimSpace(newSecret)
+	if newSecret == "" || newSecret == w.secret {
+		return
+	}
+	fmt.Printf("🔐 面板已签发长期密钥,更新本地配置...\n")
+	if err := persistConfigSecret(newSecret); err != nil {
+		fmt.Printf("❌ 保存新密钥失败: %v\n", err)
+		return
+	}
+	w.secret = newSecret
+	w.bootstrap = ""
+	if aes, err := crypto.NewAESCrypto(newSecret); err == nil {
+		w.aesCrypto = aes
+	} else {
+		fmt.Printf("❌ 新密钥加密器创建失败: %v\n", err)
+		w.aesCrypto = nil
+	}
+}
+
+// persistConfigSecret 更新 config.json 的 secret 并清除 bootstrap。
+func persistConfigSecret(newSecret string) error {
+	type localCfg struct {
+		Addr      string `json:"addr"`
+		Secret    string `json:"secret"`
+		Bootstrap string `json:"bootstrap,omitempty"`
+		Http      int    `json:"http"`
+		Tls       int    `json:"tls"`
+		Socks     int    `json:"socks"`
+	}
+	raw, err := os.ReadFile("config.json")
+	if err != nil {
+		return err
+	}
+	var cfg localCfg
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return err
+	}
+	cfg.Secret = newSecret
+	cfg.Bootstrap = ""
+	out, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile("config.json", out, 0o600)
 }

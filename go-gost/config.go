@@ -13,9 +13,12 @@ import (
 type Config struct {
 	Addr   string `json:"addr"`
 	Secret string `json:"secret"`
-	Http   int    `json:"http"`
-	Tls    int    `json:"tls"`
-	Socks  int    `json:"socks"`
+	// Bootstrap 是一次性引导 Token:首次连接面板时注册换取长期
+	// Secret;注册成功后会被清除。
+	Bootstrap string `json:"bootstrap,omitempty"`
+	Http      int    `json:"http"`
+	Tls       int    `json:"tls"`
+	Socks     int    `json:"socks"`
 }
 
 // LoadConfig 加载配置文件

@@ -44,35 +44,39 @@ func captureStdout(t *testing.T, fn func()) string {
 func TestBuildWebSocketCandidatesSecureFirst(t *testing.T) {
 	candidates := buildWebSocketCandidates("panel.example.com:443", "abc", "2.0.2", 1, 0, 1, "")
 
-	// secret 不再进 URL;wss 优先、ws 兜底。
-	if len(candidates) != 2 {
-		t.Fatalf("expected 2 candidates, got %d", len(candidates))
+	// 面板已启用 TLS:默认仅 wss 单候选,secret 不进 URL。
+	if len(candidates) != 1 {
+		t.Fatalf("expected 1 candidate, got %d", len(candidates))
 	}
-	if !strings.HasPrefix(candidates[0], "wss://") || !strings.HasPrefix(candidates[1], "ws://") {
-		t.Fatalf("expected wss then ws, got %v", candidates)
+	if !strings.HasPrefix(candidates[0], "wss://") {
+		t.Fatalf("expected first candidate to start with wss://, got %s", candidates[0])
 	}
-	if strings.Contains(candidates[0], "secret=") || strings.Contains(candidates[1], "secret=") {
-		t.Fatalf("secret must not appear in the URL: %v", candidates)
+	if strings.Contains(candidates[0], "secret=") {
+		t.Fatalf("secret must not appear in the URL: %s", candidates[0])
 	}
 }
 
-func TestBuildWebSocketCandidatesUsesPreferredScheme(t *testing.T) {
-	// ws 偏好时 ws 优先、wss 兜底(与旧行为一致)。
+func TestBuildWebSocketCandidatesUsesPreferredSchemeOnlyOnLoopback(t *testing.T) {
+	// 非回环地址即使有 ws 偏好也只给 wss;回环地址允许 ws。
 	candidates := buildWebSocketCandidates("panel.example.com:443", "abc", "2.0.2", 1, 0, 1, "ws")
-	if len(candidates) != 2 || !strings.HasPrefix(candidates[0], "ws://") || !strings.HasPrefix(candidates[1], "wss://") {
-		t.Fatalf("expected ws then wss, got %v", candidates)
+	if len(candidates) != 1 || !strings.HasPrefix(candidates[0], "wss://") {
+		t.Fatalf("public addr with ws preference must stay wss-only, got %v", candidates)
+	}
+
+	candidates = buildWebSocketCandidates("127.0.0.1:8080", "abc", "2.0.2", 1, 0, 1, "ws")
+	if len(candidates) != 2 || !strings.HasPrefix(candidates[0], "ws://") {
+		t.Fatalf("loopback with ws preference must prefer ws, got %v", candidates)
 	}
 }
 
 func TestBuildWebSocketCandidatesNormalizesSchemePrefixedAddr(t *testing.T) {
 	candidates := buildWebSocketCandidates("https://panel.example.com:443/path?q=1", "abc", "2.0.2", 0, 0, 0, "")
 
-	if len(candidates) != 2 {
-		t.Fatalf("expected 2 candidates, got %d", len(candidates))
+	if len(candidates) != 1 {
+		t.Fatalf("expected 1 candidate, got %d", len(candidates))
 	}
-	if !strings.HasPrefix(candidates[0], "wss://panel.example.com:443/") ||
-		!strings.HasPrefix(candidates[1], "ws://panel.example.com:443/") {
-		t.Fatalf("expected wss then ws, got %v", candidates)
+	if !strings.HasPrefix(candidates[0], "wss://panel.example.com:443/") {
+		t.Fatalf("expected normalized wss candidate, got %s", candidates[0])
 	}
 	// 显式 ws:// 地址只走明文
 	candidates = buildWebSocketCandidates("ws://127.0.0.1:8080", "abc", "2.0.2", 0, 0, 0, "")
@@ -94,7 +98,7 @@ func TestDialWebSocketWithFallbackTriesWSAfterWSSFailure(t *testing.T) {
 		return &websocket.Conn{}, nil, nil
 	}
 
-	_, usedURL, err := dialWebSocketWithFallback(
+	_, usedURL, _, err := dialWebSocketWithFallback(
 		&websocket.Dialer{},
 		[]string{
 			"wss://panel.example.com/system-info?type=1",
