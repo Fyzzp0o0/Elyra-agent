@@ -207,9 +207,13 @@ type WebSocketReporter struct {
 	hostFacts         *hostFactsTracker
 }
 
-var wsDial = func(dialer *websocket.Dialer, rawURL string) (*websocket.Conn, *http.Response, error) {
-	return dialer.Dial(rawURL, nil)
+var wsDial = func(dialer *websocket.Dialer, rawURL string, header http.Header) (*websocket.Conn, *http.Response, error) {
+	return dialer.Dial(rawURL, header)
 }
+
+// nodeSecretHeader carries the node secret in the WebSocket handshake
+// instead of the URL query, so it never lands in access logs or proxies.
+const nodeSecretHeader = "X-Flyx-Secret"
 
 // NewWebSocketReporter 创建一个新的WebSocket报告器
 func NewWebSocketReporter(serverURL string, secret string) *WebSocketReporter {
@@ -360,7 +364,9 @@ func (w *WebSocketReporter) connect() error {
 	dialer := *websocket.DefaultDialer
 	dialer.HandshakeTimeout = 10 * time.Second
 
-	conn, usedURL, err := dialWebSocketWithFallback(&dialer, candidates)
+	conn, usedURL, err := dialWebSocketWithFallback(&dialer, candidates, http.Header{
+		nodeSecretHeader: []string{w.secret},
+	})
 	if err != nil {
 		return err
 	}
@@ -403,22 +409,23 @@ func buildWebSocketCandidates(addr string, secret string, version string, http i
 		normalizedAddr = strings.TrimSpace(addr)
 	}
 
-	query := "/system-info?type=1&secret=" + url.QueryEscape(secret) + "&version=" + url.QueryEscape(version) +
+	query := "/system-info?type=1&version=" + url.QueryEscape(version) +
 		"&http=" + strconv.Itoa(http) + "&tls=" + strconv.Itoa(tls) + "&socks=" + strconv.Itoa(socks)
 
-	schemes := []string{"wss", "ws"}
-	if mappedScheme := mapToWebSocketScheme(explicitScheme); mappedScheme != "" {
-		if mappedScheme == "ws" {
-			schemes = []string{"ws", "wss"}
-		}
-	} else if preferredScheme == "ws" {
+	// 安全加固:默认只走 wss(不再明文 ws 兜底);仅当地址显式声明
+	// ws/http 时才允许明文(本地/自建场景由配置显式选择)。
+	schemes := []string{"wss"}
+	if mappedScheme := mapToWebSocketScheme(explicitScheme); mappedScheme == "ws" {
+		schemes = []string{"ws"}
+	} else if preferredScheme == "ws" && (normalizedAddr == "localhost" || strings.HasPrefix(normalizedAddr, "127.") || strings.HasPrefix(normalizedAddr, "[::1]")) {
 		schemes = []string{"ws", "wss"}
 	}
 
-	return []string{
-		schemes[0] + "://" + normalizedAddr + query,
-		schemes[1] + "://" + normalizedAddr + query,
+	candidates := make([]string, 0, len(schemes))
+	for _, sc := range schemes {
+		candidates = append(candidates, sc+"://"+normalizedAddr+query)
 	}
+	return candidates
 }
 
 func normalizeReporterAddress(addr string) (string, string) {
@@ -465,14 +472,14 @@ func detectWebSocketScheme(rawURL string) string {
 	return ""
 }
 
-func dialWebSocketWithFallback(dialer *websocket.Dialer, candidates []string) (*websocket.Conn, string, error) {
+func dialWebSocketWithFallback(dialer *websocket.Dialer, candidates []string, header http.Header) (*websocket.Conn, string, error) {
 	if len(candidates) == 0 {
 		return nil, "", fmt.Errorf("WebSocket候选地址为空")
 	}
 
 	var errs []string
 	for i, targetURL := range candidates {
-		conn, resp, err := wsDial(dialer, targetURL)
+		conn, resp, err := wsDial(dialer, targetURL, header)
 		if err == nil {
 			if i > 0 {
 				fmt.Printf("↪️ WebSocket已自动回退成功: %s\n", sanitizeWebSocketURL(targetURL))

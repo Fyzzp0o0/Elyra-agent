@@ -44,42 +44,44 @@ func captureStdout(t *testing.T, fn func()) string {
 func TestBuildWebSocketCandidatesSecureFirst(t *testing.T) {
 	candidates := buildWebSocketCandidates("panel.example.com:443", "abc", "2.0.2", 1, 0, 1, "")
 
-	if len(candidates) != 2 {
-		t.Fatalf("expected 2 candidates, got %d", len(candidates))
+	// 安全加固:默认仅 wss 单候选,secret 不再进 URL。
+	if len(candidates) != 1 {
+		t.Fatalf("expected 1 candidate, got %d", len(candidates))
 	}
 	if !strings.HasPrefix(candidates[0], "wss://") {
 		t.Fatalf("expected first candidate to start with wss://, got %s", candidates[0])
 	}
-	if !strings.HasPrefix(candidates[1], "ws://") {
-		t.Fatalf("expected second candidate to start with ws://, got %s", candidates[1])
+	if strings.Contains(candidates[0], "secret=") {
+		t.Fatalf("secret must not appear in the URL: %s", candidates[0])
 	}
 }
 
-func TestBuildWebSocketCandidatesUsesPreferredScheme(t *testing.T) {
+func TestBuildWebSocketCandidatesUsesPreferredSchemeOnlyOnLoopback(t *testing.T) {
+	// 非回环地址即使有 ws 偏好也只给 wss;回环地址允许 ws。
 	candidates := buildWebSocketCandidates("panel.example.com:443", "abc", "2.0.2", 1, 0, 1, "ws")
+	if len(candidates) != 1 || !strings.HasPrefix(candidates[0], "wss://") {
+		t.Fatalf("public addr with ws preference must stay wss-only, got %v", candidates)
+	}
 
-	if len(candidates) != 2 {
-		t.Fatalf("expected 2 candidates, got %d", len(candidates))
-	}
-	if !strings.HasPrefix(candidates[0], "ws://") {
-		t.Fatalf("expected preferred ws:// candidate first, got %s", candidates[0])
-	}
-	if !strings.HasPrefix(candidates[1], "wss://") {
-		t.Fatalf("expected fallback wss:// candidate second, got %s", candidates[1])
+	candidates = buildWebSocketCandidates("127.0.0.1:8080", "abc", "2.0.2", 1, 0, 1, "ws")
+	if len(candidates) != 2 || !strings.HasPrefix(candidates[0], "ws://") {
+		t.Fatalf("loopback with ws preference must prefer ws, got %v", candidates)
 	}
 }
 
 func TestBuildWebSocketCandidatesNormalizesSchemePrefixedAddr(t *testing.T) {
 	candidates := buildWebSocketCandidates("https://panel.example.com:443/path?q=1", "abc", "2.0.2", 0, 0, 0, "")
 
-	if len(candidates) != 2 {
-		t.Fatalf("expected 2 candidates, got %d", len(candidates))
+	if len(candidates) != 1 {
+		t.Fatalf("expected 1 candidate, got %d", len(candidates))
 	}
 	if !strings.HasPrefix(candidates[0], "wss://panel.example.com:443/") {
 		t.Fatalf("expected normalized wss candidate, got %s", candidates[0])
 	}
-	if !strings.HasPrefix(candidates[1], "ws://panel.example.com:443/") {
-		t.Fatalf("expected normalized ws fallback candidate, got %s", candidates[1])
+	// 显式 ws:// 地址才允许明文
+	candidates = buildWebSocketCandidates("ws://127.0.0.1:8080", "abc", "2.0.2", 0, 0, 0, "")
+	if len(candidates) != 1 || !strings.HasPrefix(candidates[0], "ws://") {
+		t.Fatalf("explicit ws scheme must be respected, got %v", candidates)
 	}
 }
 
@@ -88,7 +90,7 @@ func TestDialWebSocketWithFallbackTriesWSAfterWSSFailure(t *testing.T) {
 	defer func() { wsDial = orig }()
 
 	var attempts []string
-	wsDial = func(_ *websocket.Dialer, rawURL string) (*websocket.Conn, *http.Response, error) {
+	wsDial = func(_ *websocket.Dialer, rawURL string, _ http.Header) (*websocket.Conn, *http.Response, error) {
 		attempts = append(attempts, rawURL)
 		if strings.HasPrefix(rawURL, "wss://") {
 			return nil, nil, errors.New("tls failed")
@@ -99,9 +101,10 @@ func TestDialWebSocketWithFallbackTriesWSAfterWSSFailure(t *testing.T) {
 	_, usedURL, err := dialWebSocketWithFallback(
 		&websocket.Dialer{},
 		[]string{
-			"wss://panel.example.com/system-info?type=1&secret=abc",
-			"ws://panel.example.com/system-info?type=1&secret=abc",
+			"wss://panel.example.com/system-info?type=1",
+			"ws://panel.example.com/system-info?type=1",
 		},
+		http.Header{nodeSecretHeader: []string{"abc"}},
 	)
 	if err != nil {
 		t.Fatalf("expected fallback success, got err=%v", err)
@@ -213,7 +216,7 @@ func TestStartWebSocketReporterWithConfigPreservesProtocolDefaultsWithoutConfigF
 	}
 
 	urls := make(chan string, 1)
-	wsDial = func(_ *websocket.Dialer, rawURL string) (*websocket.Conn, *http.Response, error) {
+	wsDial = func(_ *websocket.Dialer, rawURL string, _ http.Header) (*websocket.Conn, *http.Response, error) {
 		select {
 		case urls <- rawURL:
 		default:
@@ -239,7 +242,7 @@ func TestStartWebSocketReporterWithConfigLogsSanitizedURL(t *testing.T) {
 	defer func() { wsDial = origDial }()
 
 	ready := make(chan struct{}, 1)
-	wsDial = func(_ *websocket.Dialer, rawURL string) (*websocket.Conn, *http.Response, error) {
+	wsDial = func(_ *websocket.Dialer, rawURL string, _ http.Header) (*websocket.Conn, *http.Response, error) {
 		select {
 		case ready <- struct{}{}:
 		default:
@@ -257,11 +260,8 @@ func TestStartWebSocketReporterWithConfigLogsSanitizedURL(t *testing.T) {
 		reporter.Stop()
 	})
 
-	if strings.Contains(output, "secret=abc123") {
-		t.Fatalf("expected logged websocket URL to mask the node secret, got %s", output)
-	}
-	if !strings.Contains(output, "secret=%2A%2A%2A") {
-		t.Fatalf("expected logged websocket URL to include masked secret, got %s", output)
+	if strings.Contains(output, "secret=") {
+		t.Fatalf("secret must not appear in any logged URL, got %s", output)
 	}
 }
 
