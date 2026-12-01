@@ -412,12 +412,13 @@ func buildWebSocketCandidates(addr string, secret string, version string, http i
 	query := "/system-info?type=1&version=" + url.QueryEscape(version) +
 		"&http=" + strconv.Itoa(http) + "&tls=" + strconv.Itoa(tls) + "&socks=" + strconv.Itoa(socks)
 
-	// 安全加固:默认只走 wss(不再明文 ws 兜底);仅当地址显式声明
-	// ws/http 时才允许明文(本地/自建场景由配置显式选择)。
-	schemes := []string{"wss"}
+	// 连接策略:wss 优先、ws 兜底(面板未启用 TLS 的部署仍可回连)。
+	// Secret 已移出 URL 走握手 Header,不再落日志;传输加密依赖
+	// 面板侧启用 TLS(见 docs/release-versioning.md 安全章节)。
+	schemes := []string{"wss", "ws"}
 	if mappedScheme := mapToWebSocketScheme(explicitScheme); mappedScheme == "ws" {
 		schemes = []string{"ws"}
-	} else if preferredScheme == "ws" && (normalizedAddr == "localhost" || strings.HasPrefix(normalizedAddr, "127.") || strings.HasPrefix(normalizedAddr, "[::1]")) {
+	} else if preferredScheme == "ws" {
 		schemes = []string{"ws", "wss"}
 	}
 
