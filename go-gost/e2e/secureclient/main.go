@@ -13,8 +13,8 @@ import (
 
 	"github.com/go-gost/core/dialer"
 	"github.com/go-gost/core/logger"
-	xmetadata "github.com/go-gost/x/metadata"
 	"github.com/go-gost/x/dialer/secure"
+	xmetadata "github.com/go-gost/x/metadata"
 )
 
 func main() {
@@ -22,6 +22,7 @@ func main() {
 	secret := flag.String("secret", "", "tunnel secret (hex)")
 	ruleID := flag.String("rule", "", "rule id, e.g. rule-5")
 	securex := flag.Bool("securex", false, "use securex instead of secure")
+	useKCP := flag.Bool("kcp", false, "use the UDP/KCP data plane instead of TCP")
 	payload := flag.String("data", "PING", "payload to send after handshake")
 	flag.Parse()
 	if *addr == "" || *secret == "" {
@@ -36,6 +37,9 @@ func main() {
 	md := map[string]any{"secure.secret": *secret}
 	if *ruleID != "" {
 		md["secure.ruleId"] = *ruleID
+	}
+	if *useKCP {
+		md["kcp"] = "true"
 	}
 	if err := d.Init(xmetadata.NewMetadata(md)); err != nil {
 		fmt.Println("init:", err)

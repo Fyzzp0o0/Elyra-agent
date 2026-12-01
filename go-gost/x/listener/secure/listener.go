@@ -54,11 +54,16 @@ func newListener(protocol string, opts ...listener.Option) listener.Listener {
 
 type secureListener struct {
 	ln       net.Listener
+	udpConn  *net.UDPConn
+	kcpSrv   *codec.KCPServer
 	protocol string
 	ruleID   string
 	aeadKey  []byte
 	logger   logger.Logger
 	options  listener.Options
+
+	accCh chan net.Conn
+	done  chan struct{}
 }
 
 func (l *secureListener) Init(md mdata.Metadata) (err error) {
@@ -76,65 +81,163 @@ func (l *secureListener) Init(md mdata.Metadata) (err error) {
 	}
 	l.aeadKey = secret
 
-	network := "tcp"
 	lc := net.ListenConfig{}
-	ln, err := lc.Listen(context.Background(), network, l.options.Addr)
+	ln, err := lc.Listen(context.Background(), "tcp", l.options.Addr)
 	if err != nil {
 		return err
 	}
 	l.ln = ln
+
+	// UDP/KCP 数据面:同一端口双开 TCP 与 UDP(PFG 完全体行为)。
+	udpAddr, err := udpAddrFromTCPAddr(l.ln.Addr())
+	if err != nil {
+		ln.Close()
+		return err
+	}
+	udpConn, err := lc.ListenPacket(context.Background(), "udp", udpAddr.String())
+	if err != nil {
+		ln.Close()
+		return fmt.Errorf("secure: udp listen: %w", err)
+	}
+	l.udpConn = udpConn.(*net.UDPConn)
+
+	block, err := codec.NewKCPBlockCrypt(l.protocol, l.aeadKey)
+	if err != nil {
+		ln.Close()
+		udpConn.Close()
+		return err
+	}
+	kcpSrv, err := codec.ServeKCP(udpConn, block)
+	if err != nil {
+		ln.Close()
+		udpConn.Close()
+		return err
+	}
+	l.kcpSrv = kcpSrv
+
+	l.accCh = make(chan net.Conn, 16)
+	l.done = make(chan struct{})
+	go l.tcpAcceptLoop()
+	go l.kcpAcceptLoop()
 	return nil
 }
 
-// Accept returns the next authenticated tunnel stream. Probe connections
-// are answered and discarded transparently.
+// udpAddrFromTCPAddr mirrors a TCP listen address onto UDP.
+func udpAddrFromTCPAddr(addr net.Addr) (*net.UDPAddr, error) {
+	tcpAddr, ok := addr.(*net.TCPAddr)
+	if !ok {
+		return nil, errors.New("secure: not a tcp address")
+	}
+	return &net.UDPAddr{IP: tcpAddr.IP, Port: tcpAddr.Port, Zone: tcpAddr.Zone}, nil
+}
+
+// Accept returns the next authenticated tunnel stream (TCP or KCP).
+// Probe connections are answered and discarded transparently.
 func (l *secureListener) Accept() (net.Conn, error) {
+	select {
+	case conn, ok := <-l.accCh:
+		if !ok {
+			return nil, errors.New("secure: listener closed")
+		}
+		return conn, nil
+	case <-l.done:
+		return nil, errors.New("secure: listener closed")
+	}
+}
+
+func (l *secureListener) tcpAcceptLoop() {
 	for {
 		conn, err := l.ln.Accept()
 		if err != nil {
-			return nil, err
+			l.fail()
+			return
 		}
-		remoteIP := observedIP(conn.RemoteAddr())
-		aead, err := codec.AEADFromSecret(l.protocol, l.aeadKey)
-		if err != nil {
-			conn.Close()
-			return nil, err
-		}
-		stream := codec.NewStream(conn, codec.Config{AEAD: aead}, false)
+		go l.authenticateAndDeliver(conn, codec.TypeTCP, codec.NATTunnel)
+	}
+}
 
-		_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
-		buf := make([]byte, 2048)
-		n, err := stream.Read(buf)
+func (l *secureListener) kcpAcceptLoop() {
+	for {
+		sess, err := l.kcpSrv.Accept()
 		if err != nil {
-			conn.Close()
-			continue
+			l.fail()
+			return
 		}
-		_ = conn.SetReadDeadline(time.Time{})
+		go l.authenticateAndDeliver(sess, codec.TypeUDP, codec.NATPair)
+	}
+}
 
-		pkt, err := codec.ParseAuthPacket(buf[:n])
-		if err != nil {
-			conn.Close()
-			continue
-		}
-		if pkt.Type != codec.TypeTCP {
-			conn.Close()
-			continue
-		}
-		if pkt.NAT == codec.NATProbe {
-			// Verified: the probe response is the bare observed IP string.
-			_, _ = stream.Write(codec.BuildProbeResponse(remoteIP))
-			conn.Close()
-			continue
-		}
-		if l.ruleID != "" && pkt.RuleID != l.ruleID {
-			conn.Close()
-			continue
-		}
-		if pkt.MD5Auth != md5Hex(remoteIP) {
-			conn.Close()
-			continue
-		}
-		return stream, nil
+// authenticateAndDeliver 在独立 goroutine 内握手并投递,避免单个
+// 慢会话(重传/畸形包)阻塞整个 accept 循环。
+func (l *secureListener) authenticateAndDeliver(conn net.Conn, wantType byte, formalNAT byte) {
+	stream, ok := l.authenticate(conn, wantType, formalNAT)
+	if !ok {
+		return
+	}
+	select {
+	case l.accCh <- stream:
+	case <-l.done:
+		stream.Close()
+	}
+}
+
+// authenticate runs the handshake over a raw conn and returns the framed
+// stream when the formal packet verifies; probe packets are answered and
+// discarded (returns ok=false).
+func (l *secureListener) authenticate(conn net.Conn, wantType byte, formalNAT byte) (*codec.Stream, bool) {
+	remoteIP := observedIP(conn.RemoteAddr())
+	aead, err := codec.AEADFromSecret(l.protocol, l.aeadKey)
+	if err != nil {
+		conn.Close()
+		return nil, false
+	}
+	stream := codec.NewStream(conn, codec.Config{AEAD: aead}, false)
+
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	buf := make([]byte, 2048)
+	n, err := stream.Read(buf)
+	if err != nil {
+		conn.Close()
+		return nil, false
+	}
+	_ = conn.SetReadDeadline(time.Time{})
+
+	pkt, err := codec.ParseAuthPacket(buf[:n])
+	if err != nil {
+		conn.Close()
+		return nil, false
+	}
+	if pkt.Type != wantType {
+		conn.Close()
+		return nil, false
+	}
+	if pkt.NAT == codec.NATProbe {
+		// Verified: the probe response is the bare observed IP string.
+		_, _ = stream.Write(codec.BuildProbeResponse(remoteIP))
+		conn.Close()
+		return nil, false
+	}
+	if pkt.NAT != formalNAT {
+		conn.Close()
+		return nil, false
+	}
+	if l.ruleID != "" && pkt.RuleID != l.ruleID {
+		conn.Close()
+		return nil, false
+	}
+	if pkt.MD5Auth != md5Hex(remoteIP) {
+		conn.Close()
+		return nil, false
+	}
+	return stream, true
+}
+
+func (l *secureListener) fail() {
+	select {
+	case <-l.done:
+	default:
+		close(l.done)
+		close(l.accCh)
 	}
 }
 
@@ -143,7 +246,22 @@ func (l *secureListener) Addr() net.Addr {
 }
 
 func (l *secureListener) Close() error {
-	return l.ln.Close()
+	l.fail()
+	errTCP := l.ln.Close()
+	var errUDP, errKCP error
+	if l.udpConn != nil {
+		errUDP = l.udpConn.Close()
+	}
+	if l.kcpSrv != nil {
+		errKCP = l.kcpSrv.Close()
+	}
+	if errTCP != nil {
+		return errTCP
+	}
+	if errUDP != nil {
+		return errUDP
+	}
+	return errKCP
 }
 
 // observedIP returns the host portion of the remote address, matching the

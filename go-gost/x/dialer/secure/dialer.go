@@ -23,6 +23,7 @@ import (
 	codec "github.com/go-gost/x/internal/secure"
 	mdutil "github.com/go-gost/x/metadata/util"
 	"github.com/go-gost/x/registry"
+	"github.com/xtaci/kcp-go/v5"
 )
 
 func init() {
@@ -56,12 +57,14 @@ type secureDialer struct {
 	protocol string
 	ruleID   string
 	aeadKey  []byte
+	useKCP   bool // metadata "kcp": true → UDP/KCP 数据面
 	logger   logger.Logger
 	options  dialer.Options
 }
 
 func (d *secureDialer) Init(md mdata.Metadata) (err error) {
 	d.ruleID = mdutil.GetString(md, "secure.ruleId")
+	d.useKCP = mdutil.GetBool(md, "kcp")
 	secretHex := mdutil.GetString(md, "secure.secret")
 	if secretHex == "" {
 		return errors.New("secure: missing metadata secure.secret")
@@ -85,12 +88,99 @@ func (d *secureDialer) Dial(ctx context.Context, addr string, opts ...dialer.Dia
 		opt(&options)
 	}
 
+	if d.useKCP {
+		return d.dialKCP(ctx, addr, options)
+	}
+
 	observedIP, err := d.probe(ctx, addr, options)
 	if err != nil {
 		return nil, err
 	}
 
 	return d.dialFormal(ctx, addr, options, observedIP)
+}
+
+// dialKCP establishes the UDP/KCP data plane: probe session learns the
+// observed IP, then a formal session (Type=0x40, nat=2) becomes the
+// tunnel stream. The framed-AEAD codec is shared with the TCP path.
+func (d *secureDialer) dialKCP(ctx context.Context, addr string, options dialer.DialOptions) (net.Conn, error) {
+	observedIP, err := d.kcpProbe(ctx, addr, options)
+	if err != nil {
+		return nil, err
+	}
+
+	block, err := codec.NewKCPBlockCrypt(d.protocol, d.aeadKey)
+	if err != nil {
+		return nil, err
+	}
+	sess, err := kcp.DialWithOptions(addr, block, codec.KCPDataShards, codec.KCPParityShards)
+	if err != nil {
+		return nil, fmt.Errorf("secure: kcp dial: %w", err)
+	}
+	codec.ConfigureKCPSession(sess)
+
+	aead, err := codec.AEADFromSecret(d.protocol, d.aeadKey)
+	if err != nil {
+		sess.Close()
+		return nil, err
+	}
+	stream := codec.NewStream(sess, codec.Config{AEAD: aead}, true)
+
+	pkt := codec.AuthPacket{
+		Type:      codec.TypeUDP,
+		Timestamp: time.Now().Unix(),
+		RuleID:    d.ruleID,
+		NAT:       codec.NATPair,
+		Padding:   randomInt(150, 250),
+		MD5Auth:   md5Hex(observedIP),
+	}
+	if _, err := stream.Write(codec.BuildAuthPacket(pkt)); err != nil {
+		sess.Close()
+		return nil, fmt.Errorf("secure: kcp formal write: %w", err)
+	}
+	return stream, nil
+}
+
+func (d *secureDialer) kcpProbe(ctx context.Context, addr string, options dialer.DialOptions) (string, error) {
+	block, err := codec.NewKCPBlockCrypt(d.protocol, d.aeadKey)
+	if err != nil {
+		return "", err
+	}
+	sess, err := kcp.DialWithOptions(addr, block, codec.KCPDataShards, codec.KCPParityShards)
+	if err != nil {
+		return "", fmt.Errorf("secure: kcp probe dial: %w", err)
+	}
+	defer sess.Close()
+	codec.ConfigureKCPSession(sess)
+
+	aead, err := codec.AEADFromSecret(d.protocol, d.aeadKey)
+	if err != nil {
+		return "", err
+	}
+	stream := codec.NewStream(sess, codec.Config{AEAD: aead}, true)
+
+	pkt := codec.AuthPacket{
+		Type:      codec.TypeUDP,
+		Timestamp: time.Now().Unix(),
+		RuleID:    d.ruleID,
+		NAT:       codec.NATProbe,
+		Padding:   randomInt(150, 250),
+	}
+	if _, err := stream.Write(codec.BuildAuthPacket(pkt)); err != nil {
+		return "", fmt.Errorf("secure: kcp probe write: %w", err)
+	}
+
+	_ = sess.SetReadDeadline(time.Now().Add(10 * time.Second))
+	buf := make([]byte, 256)
+	n, err := stream.Read(buf)
+	if err != nil {
+		return "", fmt.Errorf("secure: kcp probe read: %w", err)
+	}
+	ip, err := codec.ParseProbeResponse(buf[:n])
+	if err != nil {
+		return "", err
+	}
+	return ip, nil
 }
 
 func (d *secureDialer) probe(ctx context.Context, addr string, options dialer.DialOptions) (string, error) {

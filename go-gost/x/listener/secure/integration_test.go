@@ -189,3 +189,83 @@ func TestLoaderIntegration(t *testing.T) {
 		t.Fatalf("echo mismatch: %q", buf)
 	}
 }
+
+// TestKCPDataPlaneRoundtrip verifies the UDP/KCP data plane end to end:
+// entry tcp forward -> chain (relay connector + secure dialer with kcp
+// metadata) -> exit dual-stack secure listener -> relay -> echo target.
+func TestKCPDataPlaneRoundtrip(t *testing.T) {
+	logger.SetDefault(xlogger.NewLogger(xlogger.LevelOption(logger.DebugLevel)))
+	secret := randomSecret(t)
+	target := startEchoServer(t)
+
+	// Reserve an exit port.
+	el, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exitAddr := el.Addr().String()
+	el.Close()
+
+	exitCfg, entryCfg := testConfig(t, exitAddr, target, secret)
+	// 链上 dialer 增加 kcp 元数据 → UDP/KCP 数据面。
+	entryCfg.Chains[0].Hops[0].Nodes[0].Dialer.Metadata["kcp"] = true
+
+	c, err := chainParser.ParseChain(entryCfg.Chains[0], logger.Default())
+	if err != nil {
+		t.Fatalf("parse chain: %v", err)
+	}
+	if err := registry.ChainRegistry().Register("chains_1", c); err != nil {
+		t.Fatal(err)
+	}
+	exitSvc, err := serviceParser.ParseService(exitCfg.Services[0])
+	if err != nil {
+		t.Fatalf("parse exit service: %v", err)
+	}
+	entrySvc, err := serviceParser.ParseService(entryCfg.Services[0])
+	if err != nil {
+		t.Fatalf("parse entry service: %v", err)
+	}
+	if err := registry.ServiceRegistry().Register("svc_secure", exitSvc); err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.ServiceRegistry().Register("svc_forward", entrySvc); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = exitSvc.Close()
+		_ = entrySvc.Close()
+		registry.ServiceRegistry().Unregister("svc_secure")
+		registry.ServiceRegistry().Unregister("svc_forward")
+		registry.ChainRegistry().Unregister("chains_1")
+	})
+	go exitSvc.Serve()
+	go entrySvc.Serve()
+
+	svc := registry.ServiceRegistry().Get("svc_forward")
+	if svc == nil {
+		t.Fatalf("entry service not found")
+	}
+	ad, ok := svc.(interface{ Addr() net.Addr })
+	if !ok {
+		t.Fatal("entry service addr unavailable")
+	}
+	entryAddr := ad.Addr().String()
+
+	msg := []byte("secure-kcp-e2e-ping")
+	conn, err := net.Dial("tcp", entryAddr)
+	if err != nil {
+		t.Fatalf("dial entry: %v", err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
+	if _, err := conn.Write(msg); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, len(msg))
+	if _, err := io.ReadFull(conn, buf); err != nil {
+		t.Fatalf("read echo over kcp: %v", err)
+	}
+	if string(buf) != string(msg) {
+		t.Fatalf("echo mismatch: %q", buf)
+	}
+}
