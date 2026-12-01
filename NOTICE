@@ -37,3 +37,12 @@ are Twemoji by Twitter, Inc and other contributors, licensed under the
 Creative Commons Attribution 4.0 International License
 (https://creativecommons.org/licenses/by/4.0/).
 -------------------------------------------------------------------------
+
+
+-------------------------------------------------------------------------
+Elyra-agent (this repository) contains the node agent engine derived from
+ginuerzh/gost and go-gost (https://github.com/go-gost/gost), licensed
+under the MIT License — see LICENSE-MIT. The Secure/SecureX tunnel protocol
+implementation, the Elyra-Agent communication protocol and the installer
+are original works of the Elyra project.
+-------------------------------------------------------------------------

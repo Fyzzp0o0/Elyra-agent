@@ -50,10 +50,10 @@ get_architecture() {
 }
 
 # 安装目录
-INSTALL_DIR="/etc/flyx-agent"
-AGENT_NAME="flyx-agent"
-AGENT_SYSTEMD_SERVICE_FILE="/etc/systemd/system/flyx-agent.service"
-AGENT_OPENRC_SERVICE_FILE="/etc/init.d/flyx-agent"
+INSTALL_DIR="${ELYRA_AGENT_DIR:-/etc/elyra-agent}"
+AGENT_NAME="elyra-agent"
+AGENT_SYSTEMD_SERVICE_FILE="/etc/systemd/system/elyra-agent.service"
+AGENT_OPENRC_SERVICE_FILE="/etc/init.d/elyra-agent"
 
 # flux-panel, FLVX and FLYX before 3.4.0 all install to /etc/flux_agent.
 # Only a FLYX agent of this panel (same addr in config.json) is kept in place,
@@ -654,6 +654,9 @@ install_agent() {
 {}
 EOF
   fi
+
+  # 兼容软链:旧脚本/工具按 flyx-agent 路径调用仍然可用
+  ln -sf "$INSTALL_DIR/$AGENT_NAME" "$INSTALL_DIR/flyx-agent"
 
   # 加强权限
   chmod 600 "$INSTALL_DIR"/*.json
