@@ -2658,7 +2658,7 @@ func (w *WebSocketReporter) handleRotateSecret(data map[string]interface{}) erro
 	w.applySecretRotation(secret)
 	// 稍等命令响应送达面板,再断开旧会话触发重连。
 	go func() {
-		time.Sleep(500 * time.Millisecond)
+		time.Sleep(1500 * time.Millisecond)
 		w.connMutex.Lock()
 		if w.conn != nil {
 			_ = w.conn.Close()
