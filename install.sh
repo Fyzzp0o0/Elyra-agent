@@ -357,7 +357,7 @@ json_escape() {
 
 write_agent_config() {
   local path="$1"
-  if [[ -n "$BOOTSTRAP_TOKEN" ]]; then
+  if [[ -n "${BOOTSTRAP_TOKEN:-}" ]]; then
     # 一次性引导 Token:Agent 首连面板注册后换取长期 Secret。
     printf '{\n  "addr": "%s",\n  "bootstrap": "%s"\n}\n' \
       "$(json_escape "$SERVER_ADDR")" \
