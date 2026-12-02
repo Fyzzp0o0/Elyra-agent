@@ -12,9 +12,13 @@ import (
 // 密钥、清除 bootstrap 并切换会话密钥。
 func TestHandleRotateSecretPersistsAndSwaps(t *testing.T) {
 	dir := t.TempDir()
+	origWD, _ := os.Getwd()
 	if err := os.Chdir(dir); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		_ = os.Chdir(origWD)
+	})
 	cfg := map[string]interface{}{
 		"addr":      "panel.example.com:443",
 		"secret":    "old-secret",
