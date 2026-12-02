@@ -1,0 +1,39 @@
+name: CI Build Check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  install-scripts:
+    name: Test Installer Scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Run installer regression tests
+        run: |
+          bash test-install-scripts-proxy.sh
+          bash test-project-identity.sh
+
+  build:
+    name: Build Agent
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: go-gost
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.25'
+
+      - name: Build
+        run: go build ./...
+
+      - name: Test x module
+        working-directory: go-gost/x
+        run: go test -count=1 ./internal/secure/ ./dialer/secure/ ./listener/secure/ ./socket/

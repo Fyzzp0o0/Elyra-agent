@@ -28,7 +28,7 @@ if [ -z "${BASH_VERSION:-}" ]; then
 fi
 
 # GitHub repo used for release downloads
-REPO="Fyzzp0o0/RePanel"
+REPO="Fyzzp0o0/Elyra-agent"
 
 # 固定版本号（Release 构建时自动填充，留空则获取最新版）
 PINNED_VERSION=""
@@ -212,7 +212,10 @@ resolve_version() {
     echo "$VERSION"
     return 0
   fi
-  if [[ -n "${FLYX_VERSION:-}" ]]; then
+  if [[ -n "${ELYRA_AGENT_VERSION:-}" ]]; then
+    echo "$ELYRA_AGENT_VERSION"
+    return 0
+  elif [[ -n "${FLYX_VERSION:-}" ]]; then
     echo "$FLYX_VERSION"
     return 0
   fi
