@@ -72,8 +72,8 @@ confirm_legacy_agent() {
   [[ ! -e "$INSTALL_DIR/config.json" && ! -e "$INSTALL_DIR/$AGENT_NAME" ]] || return 0
   [[ -e "$etc_root/flux_agent/config.json" || -e "$etc_root/flux_agent/flux_agent" ]] || return 0
   echo "⚠️ 未找到 ${INSTALL_DIR}，但发现 ${etc_root}/flux_agent。"
-  echo "   它可能是 3.4.0 之前的 FLYX agent，也可能属于 flux-panel / FLVX 等其他面板。"
-  read -p "确认 $etc_root/flux_agent 是本面板的 FLYX agent 吗？(y/N): " confirm
+  echo "   它可能是 3.4.0 之前的旧版 FLYX agent，也可能属于 flux-panel / FLVX 等其他面板。"
+  read -p "确认 $etc_root/flux_agent 是本面板的旧版 FLYX agent 吗？(y/N): " confirm
   [[ "$confirm" == "y" || "$confirm" == "Y" ]] || return 0
   AGENT_NAME="flux_agent"
   INSTALL_DIR="$etc_root/flux_agent"
@@ -239,7 +239,12 @@ resolve_version() {
 # 构建下载地址
 build_download_url() {
     local ARCH=$(get_architecture)
-    echo "https://github.com/${REPO}/releases/download/${RESOLVED_VERSION}/gost-${ARCH}"
+    local tag="$RESOLVED_VERSION"
+    # 面板下发的是显示版本(X.Y.Z),release tag 为 agent-vX.Y.Z。
+    if [[ "$tag" != agent-v* ]]; then
+      tag="agent-v$tag"
+    fi
+    echo "https://github.com/${REPO}/releases/download/${tag}/gost-${ARCH}"
 }
 
 ensure_download_url_initialized() {
@@ -572,18 +577,19 @@ agent_service_status_hint() {
 
 # 获取用户输入的配置参数
 get_config_params() {
-  if [[ -z "$SERVER_ADDR" || -z "$SECRET" ]]; then
+  # 有 -t(一次性引导 Token)时不再需要 -s 长期密钥。
+  if [[ -z "$SERVER_ADDR" || ( -z "$SECRET" && -z "${BOOTSTRAP_TOKEN:-}" ) ]]; then
     echo "请输入配置参数："
-    
+
     if [[ -z "$SERVER_ADDR" ]]; then
       read -p "服务器地址: " SERVER_ADDR
     fi
-    
-    if [[ -z "$SECRET" ]]; then
+
+    if [[ -z "$SECRET" && -z "${BOOTSTRAP_TOKEN:-}" ]]; then
       read -p "密钥: " SECRET
     fi
-    
-    if [[ -z "$SERVER_ADDR" || -z "$SECRET" ]]; then
+
+    if [[ -z "$SERVER_ADDR" || ( -z "$SECRET" && -z "${BOOTSTRAP_TOKEN:-}" ) ]]; then
       echo "❌ 参数不完整，操作取消。"
       exit 1
     fi
@@ -602,7 +608,7 @@ done
 
 # 安装功能
 install_agent() {
-  echo "🚀 开始安装 FLYX agent..."
+  echo "🚀 开始安装 Elyra-agent..."
 
   ask_proxy_config
   ensure_download_url_initialized || exit 1
@@ -619,15 +625,15 @@ install_agent() {
 
   # 停止并禁用已有服务
   if agent_service_exists; then
-    echo "🔍 检测到已存在的FLYX agent服务"
+    echo "🔍 检测到已存在的 Elyra-agent 服务"
     stop_agent_service
     echo "🛑 停止服务"
     disable_agent_service
     echo "🚫 禁用自启"
   fi
 
-  # 下载 FLYX agent
-  echo "⬇️ 下载 FLYX agent 中..."
+  # 下载 Elyra-agent
+  echo "⬇️ 下载 Elyra-agent 中..."
   rm -f "$tmp_binary"
   curl -L "$DOWNLOAD_URL" -o "$tmp_binary"
   if [[ ! -f "$tmp_binary" || ! -s "$tmp_binary" ]]; then
@@ -640,7 +646,7 @@ install_agent() {
   echo "✅ 下载完成"
 
   # 打印版本
-  echo "🔎 FLYX agent 版本：$($INSTALL_DIR/$AGENT_NAME -V)"
+  echo "🔎 Elyra-agent 版本：$($INSTALL_DIR/$AGENT_NAME -V)"
 
   # 写入 config.json (安装时总是创建新的)
   CONFIG_FILE="$INSTALL_DIR/config.json"
@@ -659,7 +665,9 @@ EOF
   fi
 
   # 兼容软链:旧脚本/工具按 flyx-agent 路径调用仍然可用
-  ln -sf "$INSTALL_DIR/$AGENT_NAME" "$INSTALL_DIR/flyx-agent"
+  if [[ "$AGENT_NAME" != "flyx-agent" ]]; then
+    ln -sf "$INSTALL_DIR/$AGENT_NAME" "$INSTALL_DIR/flyx-agent"
+  fi
 
   # 加强权限
   chmod 600 "$INSTALL_DIR"/*.json
@@ -673,22 +681,22 @@ EOF
   # 检查状态
   echo "🔄 检查服务状态..."
   if agent_service_is_active; then
-    echo "✅ 安装完成，FLYX agent服务已启动并设置为开机启动。"
+    echo "✅ 安装完成，Elyra-agent 服务已启动并设置为开机启动。"
     echo "📁 配置目录: $INSTALL_DIR"
     echo "🔧 服务状态: $(agent_service_status)"
   else
-    echo "❌ FLYX agent服务启动失败，请执行以下命令查看状态："
+    echo "❌ Elyra-agent 服务启动失败，请执行以下命令查看状态："
     agent_service_status_hint
   fi
 }
 
 # 更新功能
 update_agent() {
-  echo "🔄 开始更新 FLYX agent..."
+  echo "🔄 开始更新 Elyra-agent..."
   confirm_legacy_agent
   
   if [[ ! -d "$INSTALL_DIR" ]]; then
-    echo "❌ FLYX agent 未安装，请先选择安装。"
+    echo "❌ Elyra-agent 未安装，请先选择安装。"
     return 1
   fi
 
@@ -712,7 +720,7 @@ update_agent() {
 
   # 停止服务
   if agent_service_exists; then
-    echo "🛑 停止 FLYX agent 服务..."
+    echo "🛑 停止 Elyra-agent 服务..."
     stop_agent_service
   fi
 
@@ -771,8 +779,8 @@ uninstall_agent() {
 # 主逻辑
 main() {
   resolve_agent_installation || return 1
-  # 如果提供了命令行参数，直接执行安装
-  if [[ -n "$SERVER_ADDR" && -n "$SECRET" ]]; then
+  # 面板命令(带 -a 与 -t/-s)直接免交互安装:不出菜单、不提问。
+  if [[ -n "$SERVER_ADDR" && ( -n "$SECRET" || -n "${BOOTSTRAP_TOKEN:-}" ) ]]; then
     install_agent
     delete_self
     exit 0
