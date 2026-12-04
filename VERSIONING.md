@@ -1,0 +1,24 @@
+# Agent 与面板版本配套矩阵
+
+| Agent 版本 | 面板版本 | 说明 |
+|---|---|---|
+| **agent-v5.0.0** | ≥ 5.0.0 | flyx 标签全面清除后的干净基线;安装名/路径/表名 Elyra 化 |
+| 2.x(旧) | 4.x | 旧协议标识(u7@flyx / flyx_kernel),面板 5.x 仍兼容转发 |
+
+## 升级指引
+
+- 面板「节点管理 → 批量升级」:选择目标版本 agent-v5.0.0(或更高);
+- 升级后 Agent 自动重启,config.json 保留(addr/secret/tls 不变);
+- 5.2 起支持 `backup_addrs` 多主控回退,建议为每台节点配置备用面板地址:
+
+```json
+{
+  "addr": "https://n-ui.com",
+  "backup_addrs": ["https://备用面板地址"]
+}
+```
+
+## 发布规则
+
+- Agent 独立发布线 `agent-vX.Y.Z`,tag 前缀 `agent-v`;
+- 面板侧 `node/install` 始终拉取最新 agent release。
