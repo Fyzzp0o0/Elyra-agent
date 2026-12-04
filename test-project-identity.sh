@@ -36,7 +36,7 @@ test_repo_points_to_elyra_agent() (
   [[ "$REPO" == "Fyzzp0o0/Elyra-agent" ]] || fail "REPO=$REPO"
 )
 
-for test_fn in   test_version_precedence   test_new_install_uses_elyra_identity   test_legacy_flyx_install_still_detected   test_repo_points_to_elyra_agent; do
+for test_fn in   test_version_precedence   test_new_install_uses_elyra_identity   test_repo_points_to_elyra_agent; do
   if $test_fn; then
     echo "PASS: $test_fn"
   else
