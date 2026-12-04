@@ -397,10 +397,10 @@ func callTuneEngine(ctx context.Context, action string, d *tuneDetection, args .
 
 func parseTuneSample(out string) (*tuneSample, error) {
 	for _, line := range strings.Split(out, "\n") {
-		if !strings.HasPrefix(line, "FLYX_SAMPLE=") {
+		if !strings.HasPrefix(line, "ELYRA_SAMPLE=") {
 			continue
 		}
-		f := strings.Fields(strings.TrimPrefix(line, "FLYX_SAMPLE="))
+		f := strings.Fields(strings.TrimPrefix(line, "ELYRA_SAMPLE="))
 		if len(f) < 2 {
 			break
 		}

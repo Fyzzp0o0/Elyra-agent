@@ -752,12 +752,12 @@ func TestMieruAdapterAndProcessEnv(t *testing.T) {
 			t.Fatalf("%s must be rejected", name)
 		}
 	}
-	got := expandEnv(good.Processes[0].Env, "/var/lib/flyx/mieru/run", "/var/lib/flyx/mieru/bin/3.40.0")
+	got := expandEnv(good.Processes[0].Env, "/var/lib/elyra/mieru/run", "/var/lib/elyra/mieru/bin/3.40.0")
 	want := []string{
-		"MITA_CONFIG_JSON_FILE=/var/lib/flyx/mieru/run/mita-1.json",
+		"MITA_CONFIG_JSON_FILE=/var/lib/elyra/mieru/run/mita-1.json",
 		"MITA_INSECURE_UDS=1",
 		"MITA_LOG_NO_TIMESTAMP=1",
-		"MITA_UDS_PATH=/var/lib/flyx/mieru/run/mita-1.sock",
+		"MITA_UDS_PATH=/var/lib/elyra/mieru/run/mita-1.sock",
 	}
 	if len(got) != len(want) {
 		t.Fatalf("expandEnv len=%d want %d: %v", len(got), len(want), got)

@@ -169,13 +169,13 @@ func TestFormatWebSocketDialErrorIncludesHTTPStatus(t *testing.T) {
 }
 
 func TestAgentUpgradeRestartScriptStopsLegacyGostService(t *testing.T) {
-	script := buildAgentRestartScript("/tmp/flux_agent.new", "/etc/flux_agent/flux_agent")
+	script := buildAgentRestartScript("/tmp/elyra-agent.new", "/etc/elyra-agent/elyra-agent")
 
-	if !strings.Contains(script, "systemctl stop flux_agent") {
-		t.Fatalf("expected script to stop flux_agent, got %s", script)
+	if !strings.Contains(script, "systemctl stop elyra-agent") {
+		t.Fatalf("expected script to stop elyra-agent, got %s", script)
 	}
-	if !strings.Contains(script, "mv '/tmp/flux_agent.new' '/etc/flux_agent/flux_agent'") {
-		t.Fatalf("expected script to replace the flux_agent binary, got %s", script)
+	if !strings.Contains(script, "mv '/tmp/elyra-agent.new' '/etc/elyra-agent/elyra-agent'") {
+		t.Fatalf("expected script to replace the elyra-agent binary, got %s", script)
 	}
 	if !strings.Contains(script, "systemctl stop gost") {
 		t.Fatalf("expected script to stop the legacy gost service, got %s", script)
@@ -189,10 +189,10 @@ func TestAgentUpgradeRestartScriptStopsLegacyGostService(t *testing.T) {
 	if !strings.Contains(script, "WorkingDirectory=/etc/gost") {
 		t.Fatalf("expected script to scope cleanup to the legacy FLVX gost service definition, got %s", script)
 	}
-	if !strings.Contains(script, "systemctl start flux_agent") {
+	if !strings.Contains(script, "systemctl start elyra-agent") {
 		t.Fatalf("expected script to restart flux_agent, got %s", script)
 	}
-	if strings.Contains(script, "systemctl stop flux_agent && systemctl stop gost 2>/dev/null || true") {
+	if strings.Contains(script, "systemctl stop elyra-agent && systemctl stop gost 2>/dev/null || true") {
 		t.Fatalf("expected legacy gost cleanup fallback to be scoped, got %s", script)
 	}
 	if runtime.GOARCH == "" {

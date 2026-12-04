@@ -1,4 +1,4 @@
-table inet flyx_kernel {
+table inet elyra_kernel {
 	counter in_1_tcp {
 		packets 0 bytes 0
 	}

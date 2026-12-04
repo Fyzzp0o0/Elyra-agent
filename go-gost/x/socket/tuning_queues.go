@@ -264,8 +264,8 @@ func executeDeepTuning(ctx context.Context, d *tuneDetection, maxGB float64) (er
 	}
 	values := map[string]string{}
 	for _, line := range strings.Split(out, "\n") {
-		if strings.HasPrefix(line, "FLYX_SWEEP_") {
-			kv := strings.SplitN(strings.TrimPrefix(line, "FLYX_SWEEP_"), "=", 2)
+		if strings.HasPrefix(line, "ELYRA_SWEEP_") {
+			kv := strings.SplitN(strings.TrimPrefix(line, "ELYRA_SWEEP_"), "=", 2)
 			if len(kv) == 2 {
 				values[kv[0]] = kv[1]
 			}

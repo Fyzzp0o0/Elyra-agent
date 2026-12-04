@@ -493,7 +493,7 @@ type nftCounterValue struct {
 
 // parseCounterListing reads `nft list counters` text:
 //
-//	table inet flyx_kernel {
+//	table inet elyra_kernel {
 //		counter in_7_tcp {
 //			packets 3 bytes 1200
 //		}

@@ -48,7 +48,7 @@ var (
 	defaultManagerOnce sync.Once
 )
 
-// Default uses FLYX_KERNEL_DIR (legacy FLVX_KERNEL_DIR is accepted), or
+// Default uses ELYRA_KERNEL_DIR, or
 // the kernels directory alongside the running agent.
 func Default() *Manager {
 	defaultManagerOnce.Do(func() {
