@@ -71,8 +71,8 @@ func stubNft(t *testing.T) *nftRecorder {
 				return nil, nil
 			}
 			table := nftTable
-			if strings.Contains(rec.scripts[len(rec.scripts)-1], legacyNftTable) {
-				table = legacyNftTable
+			if strings.Contains(rec.scripts[len(rec.scripts)-1], nftTable) {
+				table = nftTable
 			}
 			return []byte("table inet " + table + "\n"), nil
 		case strings.HasPrefix(joined, "list counters"):
@@ -207,7 +207,7 @@ func TestManagerLifecycle(t *testing.T) {
 		t.Fatalf("disabled kernel still running: %+v %v", st, err)
 	}
 
-	rec.listOut = `table inet flvx_kernel {
+	rec.listOut = `table inet elyra_kernel {
 	counter in_7_tcp {
 		packets 3 bytes 1200
 	}
@@ -326,7 +326,7 @@ func TestNftScriptOnlyCounts(t *testing.T) {
 	if strings.Index(script, "in_1_tcp") > strings.Index(script, "in_2_tcp") {
 		t.Fatal("rules must be sorted for a stable signature")
 	}
-	if !strings.HasPrefix(script, "table inet flyx_kernel {}\ndelete table inet flyx_kernel\n") {
+	if !strings.HasPrefix(script, "table inet elyra_kernel {}\ndelete table inet elyra_kernel\n") {
 		t.Fatalf("script must recreate the table atomically: %s", script)
 	}
 }
@@ -591,7 +591,7 @@ func TestNftScriptUserMarks(t *testing.T) {
 			t.Fatalf("missing %q:\n%s", want, script)
 		}
 	}
-	raw := `table inet flvx_kernel {
+	raw := `table inet elyra_kernel {
 	counter uup_7 {
 		packets 1 bytes 10
 	}

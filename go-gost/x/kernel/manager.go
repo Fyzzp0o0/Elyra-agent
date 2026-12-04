@@ -52,7 +52,7 @@ var (
 // the kernels directory alongside the running agent.
 func Default() *Manager {
 	defaultManagerOnce.Do(func() {
-		dir := strings.TrimSpace(identity.Env("FLYX_KERNEL_DIR", "FLVX_KERNEL_DIR"))
+		dir := strings.TrimSpace(identity.Env("ELYRA_KERNEL_DIR"))
 		if dir == "" {
 			dir = filepath.Join(identity.DataDir(), "kernels")
 		}

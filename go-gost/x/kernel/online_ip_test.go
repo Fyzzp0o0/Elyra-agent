@@ -9,16 +9,16 @@ func TestOnlineIPTrackerXray(t *testing.T) {
 	tr := newOnlineIPTracker()
 	now := time.Unix(1700000000, 0)
 
-	// Routine accepted lines with email (both u<id>@flyx and u<id> for SOCKS/HTTP).
-	if !tr.ObserveLine("xray", "2026/01/02 15:04:05.123456 from 203.0.113.10:54321 accepted tcp:example.com:443 [in-1 -> user-5] email: u5@flyx", now) {
+	// Routine accepted lines with email (both u<id>@elyra and u<id> for SOCKS/HTTP).
+	if !tr.ObserveLine("xray", "2026/01/02 15:04:05.123456 from 203.0.113.10:54321 accepted tcp:example.com:443 [in-1 -> user-5] email: u5@elyra", now) {
 		t.Fatal("expected xray accepted line to be suppressed from logRing")
 	}
-	if !tr.ObserveLine("xray", "2026/01/02 15:04:06 from tcp:[2001:db8:1:2::11]:44321 accepted tcp:example.com:443 [in-1 -> user-5] email: u5@flyx", now.Add(time.Second)) {
+	if !tr.ObserveLine("xray", "2026/01/02 15:04:06 from tcp:[2001:db8:1:2::11]:44321 accepted tcp:example.com:443 [in-1 -> user-5] email: u5@elyra", now.Add(time.Second)) {
 		t.Fatal("expected xray IPv6 accepted line to be suppressed")
 	}
 	// Same /64 IPv6 privacy address rotates suffix: must deduplicate to 1 entry!
-	tr.ObserveLine("xray", "2026/01/02 15:04:07 from udp:[2001:db8:1:2::99]:55555 accepted udp:1.1.1.1:53 [in-1 -> user-5] email: u5@flyx", now.Add(2*time.Second))
-	// SOCKS/HTTP email without @flyx
+	tr.ObserveLine("xray", "2026/01/02 15:04:07 from udp:[2001:db8:1:2::99]:55555 accepted udp:1.1.1.1:53 [in-1 -> user-5] email: u5@elyra", now.Add(2*time.Second))
+	// SOCKS/HTTP email without @elyra
 	tr.ObserveLine("xray", "2026/01/02 15:04:08 from 198.51.100.7:10800 accepted tcp:github.com:443 [in-2 -> user-9] email: u9", now.Add(3*time.Second))
 	// Rejected scan or warning must NOT be tracked and NOT suppressed from logRing.
 	if tr.ObserveLine("xray", "2026/01/02 15:04:09 from 192.0.2.1:9999 rejected proxy/vless: invalid user", now.Add(4*time.Second)) {
@@ -28,7 +28,7 @@ func TestOnlineIPTrackerXray(t *testing.T) {
 		t.Fatal("startup warning should stay in logRing")
 	}
 	// Loopback must be ignored.
-	tr.ObserveLine("xray", "2026/01/02 15:04:11 from 127.0.0.1:40000 accepted tcp:example.com:80 [in-1 -> user-5] email: u5@flyx", now.Add(6*time.Second))
+	tr.ObserveLine("xray", "2026/01/02 15:04:11 from 127.0.0.1:40000 accepted tcp:example.com:80 [in-1 -> user-5] email: u5@elyra", now.Add(6*time.Second))
 
 	snap := tr.Snapshot(now.Add(10 * time.Second))
 	if len(snap) != 3 {

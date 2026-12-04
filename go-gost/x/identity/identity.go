@@ -1,4 +1,4 @@
-// Package identity holds the agent's installation names and legacy aliases.
+// Package identity holds the agent's installation names.
 package identity
 
 import (
@@ -6,24 +6,17 @@ import (
 	"path/filepath"
 )
 
-const AgentName = "flyx-agent"
+const AgentName = "elyra-agent"
 
-func Env(name, legacy string) string {
-	if value, ok := os.LookupEnv(name); ok {
-		return value
-	}
-	return os.Getenv(legacy)
+func Env(name string) string {
+	return os.Getenv(name)
 }
 
-// Old agents install an upgrade at their existing binary path. Following the
-// running executable preserves its service, kernels, spool and rollback file.
 func installation(executable string) (dir, binary, service string) {
-	switch filepath.Base(executable) {
-	case AgentName, "flux_agent":
-		return filepath.Dir(executable), executable, filepath.Base(executable)
-	default:
-		return "/etc/flyx-agent", "/etc/flyx-agent/flyx-agent", AgentName
+	if filepath.Base(executable) == AgentName {
+		return filepath.Dir(executable), executable, AgentName
 	}
+	return "/etc/elyra-agent", "/etc/elyra-agent/elyra-agent", AgentName
 }
 
 func DataDir() string {

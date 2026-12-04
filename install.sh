@@ -55,41 +55,10 @@ AGENT_NAME="elyra-agent"
 AGENT_SYSTEMD_SERVICE_FILE="/etc/systemd/system/elyra-agent.service"
 AGENT_OPENRC_SERVICE_FILE="/etc/init.d/elyra-agent"
 
-# flux-panel, FLVX and FLYX before 3.4.0 all install to /etc/flux_agent.
-# Only a FLYX agent of this panel (same addr in config.json) is kept in place,
-# so it upgrades and rolls back from its old path; any other agent there
-# belongs to another panel and is left alone.
-legacy_agent_matches_panel() {
-  local config="$1/config.json" addr
-  [[ -n "$SERVER_ADDR" && -f "$config" ]] || return 1
-  addr=$(grep -o '"addr"[[:space:]]*:[[:space:]]*"[^"]*"' "$config" | head -n 1 | sed 's/.*"\([^"]*\)"$/\1/')
-  [[ -n "$addr" && "$addr" == "$(json_escape "$SERVER_ADDR")" ]]
-}
-
-# The menu has no panel address to compare, so let the user decide.
-confirm_legacy_agent() {
-  local etc_root="${AGENT_ETC_ROOT:-/etc}" confirm
-  [[ ! -e "$INSTALL_DIR/config.json" && ! -e "$INSTALL_DIR/$AGENT_NAME" ]] || return 0
-  [[ -e "$etc_root/flux_agent/config.json" || -e "$etc_root/flux_agent/flux_agent" ]] || return 0
-  echo "⚠️ 未找到 ${INSTALL_DIR}，但发现 ${etc_root}/flux_agent。"
-  echo "   它可能是 3.4.0 之前的旧版 FLYX agent，也可能属于 flux-panel / FLVX 等其他面板。"
-  read -p "确认 $etc_root/flux_agent 是本面板的旧版 FLYX agent 吗？(y/N): " confirm
-  [[ "$confirm" == "y" || "$confirm" == "Y" ]] || return 0
-  AGENT_NAME="flux_agent"
-  INSTALL_DIR="$etc_root/flux_agent"
-  AGENT_SYSTEMD_SERVICE_FILE="$etc_root/systemd/system/$AGENT_NAME.service"
-  AGENT_OPENRC_SERVICE_FILE="$etc_root/init.d/$AGENT_NAME"
-}
-
 resolve_agent_installation() {
   local etc_root="${AGENT_ETC_ROOT:-/etc}"
-  local current="$etc_root/flyx-agent" legacy="$etc_root/flux_agent"
-  AGENT_NAME="flyx-agent"
-  INSTALL_DIR="$current"
-  if [[ ! -e "$current/config.json" && ! -e "$current/flyx-agent" ]] && legacy_agent_matches_panel "$legacy"; then
-    AGENT_NAME="flux_agent"
-    INSTALL_DIR="$legacy"
-  fi
+  AGENT_NAME="elyra-agent"
+  INSTALL_DIR="$etc_root/elyra-agent"
   AGENT_SYSTEMD_SERVICE_FILE="$etc_root/systemd/system/$AGENT_NAME.service"
   AGENT_OPENRC_SERVICE_FILE="$etc_root/init.d/$AGENT_NAME"
 }
@@ -214,13 +183,6 @@ resolve_version() {
   fi
   if [[ -n "${ELYRA_AGENT_VERSION:-}" ]]; then
     echo "$ELYRA_AGENT_VERSION"
-    return 0
-  elif [[ -n "${FLYX_VERSION:-}" ]]; then
-    echo "$FLYX_VERSION"
-    return 0
-  fi
-  if [[ -n "${FLUX_VERSION:-}" ]]; then
-    echo "$FLUX_VERSION"
     return 0
   fi
   if [[ -n "${PINNED_VERSION:-}" ]]; then
@@ -453,7 +415,7 @@ write_agent_service() {
       mkdir -p "$(dirname "$AGENT_SYSTEMD_SERVICE_FILE")"
       cat > "$AGENT_SYSTEMD_SERVICE_FILE" <<EOF
 [Unit]
-Description=FLYX Agent Proxy Service
+Description=Elyra-agent Proxy Service
 After=network.target
 
 [Service]
@@ -474,7 +436,7 @@ EOF
 #!/sbin/openrc-run
 
 name="$AGENT_NAME"
-description="FLYX Agent Proxy Service"
+description="Elyra-agent Proxy Service"
 command="$INSTALL_DIR/$AGENT_NAME"
 directory="$INSTALL_DIR"
 command_background="yes"
@@ -664,11 +626,6 @@ install_agent() {
 EOF
   fi
 
-  # 兼容软链:旧脚本/工具按 flyx-agent 路径调用仍然可用
-  if [[ "$AGENT_NAME" != "flyx-agent" ]]; then
-    ln -sf "$INSTALL_DIR/$AGENT_NAME" "$INSTALL_DIR/flyx-agent"
-  fi
-
   # 加强权限
   chmod 600 "$INSTALL_DIR"/*.json
 
@@ -693,7 +650,6 @@ EOF
 # 更新功能
 update_agent() {
   echo "🔄 开始更新 Elyra-agent..."
-  confirm_legacy_agent
   
   if [[ ! -d "$INSTALL_DIR" ]]; then
     echo "❌ Elyra-agent 未安装，请先选择安装。"
@@ -740,15 +696,14 @@ update_agent() {
 
 # 卸载功能
 uninstall_agent() {
-  echo "🗑️ 开始卸载 FLYX agent..."
+  echo "🗑️ 开始卸载 Elyra-agent..."
   ensure_service_manager || return 1
-  confirm_legacy_agent
   if [[ ! -d "$INSTALL_DIR" ]]; then
-    echo "❌ FLYX agent 未安装。"
+    echo "❌ Elyra-agent 未安装。"
     return 1
   fi
 
-  read -p "确认卸载 FLYX agent 吗？此操作将删除所有相关文件 (y/N): " confirm
+  read -p "确认卸载 Elyra-agent 吗？此操作将删除所有相关文件 (y/N): " confirm
   if [[ "$confirm" != "y" && "$confirm" != "Y" ]]; then
     echo "❌ 取消卸载"
     return 0
@@ -793,7 +748,6 @@ main() {
     
     case $choice in
       1)
-        # The panel address decides whether an old flux_agent is ours.
         get_config_params
         resolve_agent_installation || exit 1
         install_agent

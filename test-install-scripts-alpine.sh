@@ -14,9 +14,9 @@ TEST_DIR=$(mktemp -d)
 export TEST_DIR
 
 cleanup() {
-  rc-service flyx-agent stop >/dev/null 2>&1 || true
-  rc-update del flyx-agent default >/dev/null 2>&1 || true
-  rm -f /etc/init.d/flyx-agent
+  rc-service elyra-agent stop >/dev/null 2>&1 || true
+  rc-update del elyra-agent default >/dev/null 2>&1 || true
+  rm -f /etc/init.d/elyra-agent
   rm -rf "$TEST_DIR"
 }
 trap cleanup EXIT
@@ -52,7 +52,7 @@ EOF
 # Substitute only the network download and optional tcpkill dependency.
 sed '/^# 执行主函数$/,$d' "$INSTALL_SCRIPT" > "$TEST_DIR/install.sh"
 cat >> "$TEST_DIR/install.sh" <<'EOF'
-resolve_agent_installation() { INSTALL_DIR="$TEST_DIR/flyx-agent"; }
+resolve_agent_installation() { INSTALL_DIR="$TEST_DIR/elyra-agent"; }
 ensure_download_url_initialized() {
   ensure_alpine_runtime_dependencies || return 1
   DOWNLOAD_URL="file://$TEST_DIR/agent"
@@ -64,23 +64,23 @@ chmod +x "$TEST_DIR/install.sh"
 cp "$TEST_DIR/install.sh" "$TEST_DIR/manage.sh"
 PROXY_ENABLED=false "$TEST_DIR/install.sh" -a http://127.0.0.1:9 -s alpine-test
 
-rc-service flyx-agent status
-test -L /etc/runlevels/default/flyx-agent
-test "$(cat "$TEST_DIR/working-directory")" = "$TEST_DIR/flyx-agent"
-test -s "$TEST_DIR/flyx-agent/config.json"
-rc-service flyx-agent restart
-rc-service flyx-agent status
+rc-service elyra-agent status
+test -L /etc/runlevels/default/elyra-agent
+test "$(cat "$TEST_DIR/working-directory")" = "$TEST_DIR/elyra-agent"
+test -s "$TEST_DIR/elyra-agent/config.json"
+rc-service elyra-agent restart
+rc-service elyra-agent status
 
 # Update must retain config and restart through OpenRC.
-cp "$TEST_DIR/flyx-agent/config.json" "$TEST_DIR/config-before-update.json"
+cp "$TEST_DIR/elyra-agent/config.json" "$TEST_DIR/config-before-update.json"
 cp "$TEST_DIR/manage.sh" "$TEST_DIR/update.sh"
 printf '2\n' | PROXY_ENABLED=false "$TEST_DIR/update.sh"
-cmp "$TEST_DIR/config-before-update.json" "$TEST_DIR/flyx-agent/config.json"
-rc-service flyx-agent status
+cmp "$TEST_DIR/config-before-update.json" "$TEST_DIR/elyra-agent/config.json"
+rc-service elyra-agent status
 
 printf '3\ny\n' | "$TEST_DIR/manage.sh"
-test ! -e /etc/init.d/flyx-agent
-test ! -e /etc/runlevels/default/flyx-agent
-test ! -e "$TEST_DIR/flyx-agent"
+test ! -e /etc/init.d/elyra-agent
+test ! -e /etc/runlevels/default/elyra-agent
+test ! -e "$TEST_DIR/elyra-agent"
 test ! -e "$TEST_DIR/systemctl-called"
 echo "Alpine installer lifecycle tests passed"

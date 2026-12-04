@@ -43,19 +43,19 @@ func LoadConfig(configPath string) (*Config, error) {
 	// 验证必要的配置项
 	config.Addr = strings.TrimSpace(config.Addr)
 	if config.Addr == "" {
-		return nil, fmt.Errorf("服务器地址不能为空，请设置 FLYX_AGENT_ADDR 环境变量或 config.json 中的 addr")
+		return nil, fmt.Errorf("服务器地址不能为空，请设置 ELYRA_AGENT_ADDR 环境变量或 config.json 中的 addr")
 	}
 
 	return &config, nil
 }
 
-// ApplyEnvConfig writes FLYX_AGENT_ADDR and FLYX_AGENT_SECRET (with legacy aliases) into the
+// ApplyEnvConfig writes ELYRA_AGENT_ADDR and ELYRA_AGENT_SECRET into the
 // config file, creating it when missing. Installations that pass the address
 // and secret through environment variables are configured this way; the
 // ports the panel stored in the file are kept.
 func ApplyEnvConfig(configPath string) error {
-	addr := identity.Env("FLYX_AGENT_ADDR", "FLUX_AGENT_ADDR")
-	secret := identity.Env("FLYX_AGENT_SECRET", "FLUX_AGENT_SECRET")
+	addr := identity.Env("ELYRA_AGENT_ADDR")
+	secret := identity.Env("ELYRA_AGENT_SECRET")
 	if addr == "" && secret == "" {
 		return nil
 	}

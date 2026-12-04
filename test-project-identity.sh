@@ -20,12 +20,8 @@ load_script() {
 
 test_version_precedence() (
   load_script install.sh
-  ELYRA_AGENT_VERSION=elyra FLYX_VERSION=new FLUX_VERSION=old
+  ELYRA_AGENT_VERSION=elyra
   [[ $(resolve_version) == elyra ]]
-  unset ELYRA_AGENT_VERSION
-  [[ $(resolve_version) == new ]]
-  unset FLYX_VERSION
-  [[ $(resolve_version) == old ]]
 )
 
 test_new_install_uses_elyra_identity() (
@@ -33,19 +29,6 @@ test_new_install_uses_elyra_identity() (
   [[ "$INSTALL_DIR" == "/etc/elyra-agent" ]] || fail "INSTALL_DIR=$INSTALL_DIR"
   [[ "$AGENT_NAME" == "elyra-agent" ]] || fail "AGENT_NAME=$AGENT_NAME"
   [[ "$AGENT_SYSTEMD_SERVICE_FILE" == "/etc/systemd/system/elyra-agent.service" ]]
-)
-
-test_legacy_flyx_install_still_detected() (
-  load_script install.sh
-  SERVER_ADDR=""
-  root=$(mktemp -d)
-  trap 'rm -rf "$root"' EXIT
-  mkdir -p "$root/flyx-agent"
-  touch "$root/flyx-agent/config.json"
-  touch "$root/flyx-agent/flyx-agent"
-  resolve_agent_installation "$root"
-  [[ "$INSTALL_DIR" == "$root/flyx-agent" ]]
-  [[ "$AGENT_NAME" == "flyx-agent" ]]
 )
 
 test_repo_points_to_elyra_agent() (

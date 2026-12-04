@@ -14,7 +14,7 @@ import (
 // upgrade swaps the binary in the data volume and stops the agent, and the
 // restart policy brings the container back up on the new binary.
 func InContainer() bool {
-	return identity.Env("FLYX_AGENT_CONTAINER", "FLUX_AGENT_CONTAINER") == "1"
+	return identity.Env("ELYRA_AGENT_CONTAINER") == "1"
 }
 
 // installAndRestartInContainer moves src over the agent binary (rename

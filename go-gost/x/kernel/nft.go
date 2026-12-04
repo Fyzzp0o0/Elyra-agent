@@ -19,8 +19,7 @@ import (
 	"time"
 )
 
-const nftTable = "flyx_kernel"
-const legacyNftTable = "flvx_kernel"
+const nftTable = "elyra_kernel"
 
 // nftRunner executes `nft` with a script on stdin (or arguments). It is a
 // variable so tests can capture scripts without root.
@@ -355,7 +354,7 @@ type nftState struct {
 	Epoch     string `json:"epoch"`
 }
 
-// nftCounters owns the FLYX kernel table (or an existing legacy table). The epoch changes whenever the
+// nftCounters owns the Elyra kernel table. The epoch changes whenever the
 // table is rebuilt so the panel knows the counters restarted from zero.
 type nftCounters struct {
 	mu        sync.Mutex
@@ -367,15 +366,9 @@ type nftCounters struct {
 func newNftCounters(baseDir string) *nftCounters {
 	n := &nftCounters{statePath: filepath.Join(baseDir, "nft.json"), state: nftState{Table: nftTable}}
 	if b, err := os.ReadFile(n.statePath); err == nil {
-		// Missing table identifies a state written by a pre-migration agent.
 		var state nftState
-		if json.Unmarshal(b, &state) == nil {
-			if state.Table == "" {
-				state.Table = legacyNftTable
-			}
-			if state.Table == nftTable || state.Table == legacyNftTable {
-				n.state = state
-			}
+		if json.Unmarshal(b, &state) == nil && state.Table == nftTable {
+			n.state = state
 		}
 	}
 	return n
@@ -390,32 +383,24 @@ func (n *nftCounters) resolveTable(ctx context.Context) (string, bool, error) {
 	if err != nil {
 		return "", false, err
 	}
-	current, legacy := false, false
+	current := false
 	for _, line := range strings.Split(string(out), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) < 3 || fields[0] != "table" || fields[1] != "inet" {
 			continue
 		}
-		switch strings.Trim(fields[2], `"`) {
-		case nftTable:
+		if strings.Trim(fields[2], `"`) == nftTable {
 			current = true
-		case legacyNftTable:
-			legacy = true
 		}
 	}
-	if current && legacy {
-		return "", false, fmt.Errorf("同时发现新旧节点 nftables 表，请先确认要保留的安装")
-	}
 	table := n.state.Table
-	if legacy {
-		table = legacyNftTable
-	} else if current || table == "" {
+	if current || table == "" {
 		table = nftTable
 	}
-	return table, current || legacy, nil
+	return table, current, nil
 }
 
-// removeTables deletes both the current and the legacy table, whichever exist.
+// removeTables deletes the Elyra kernel table when it exists.
 func (n *nftCounters) removeTables() error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -434,7 +419,7 @@ func (n *nftCounters) removeTables() error {
 			continue
 		}
 		name := strings.Trim(fields[2], `"`)
-		if name != nftTable && name != legacyNftTable {
+		if name != nftTable {
 			continue
 		}
 		if _, err := nftRunner(ctx, "", "delete", "table", "inet", name); err != nil {
@@ -466,9 +451,6 @@ func (n *nftCounters) sync(ports []Port, users []int64) error {
 	rules := expandPorts(ports)
 	users = sortedUsers(users)
 	script := nftScript(rules, expandGuards(ports), expandHops(ports), users, expandLimits(ports))
-	if table == legacyNftTable {
-		script = strings.ReplaceAll(script, nftTable, legacyNftTable)
-	}
 	sig := hashString(script)
 
 	if sig == n.state.Signature && ((len(rules) == 0 && len(users) == 0) || exists) {
@@ -555,7 +537,7 @@ func parseCounters(raw []byte) ([]Counter, []UserCounter, error) {
 	var counters []Counter
 	var users []UserCounter
 	for _, c := range values {
-		if c.table != nftTable && c.table != legacyNftTable {
+		if c.table != nftTable {
 			continue
 		}
 		parts := strings.Split(c.name, "_")
