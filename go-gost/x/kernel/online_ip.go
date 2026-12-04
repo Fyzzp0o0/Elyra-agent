@@ -68,7 +68,7 @@ func (t *onlineIPTracker) ObserveLine(kernelType, rawLine string, now time.Time)
 
 // observeXray parses Xray-core access lines such as:
 //
-//	2026/01/02 15:04:05.123456 from 1.2.3.4:54321 accepted tcp:example.com:443 [in-1 -> user-5] email: u5@flyx
+//	2026/01/02 15:04:05.123456 from 1.2.3.4:54321 accepted tcp:example.com:443 [in-1 -> user-5] email: u5@elyra
 //	2026/01/02 15:04:05 from tcp:[2001:db8::1]:54321 accepted tcp:example.com:443 [in-1 -> direct] email: u5
 func (t *onlineIPTracker) observeXray(line string, now time.Time) bool {
 	fromIdx := strings.Index(line, " from ")
@@ -205,7 +205,7 @@ func parseSingboxConnID(prefix string) string {
 	return id
 }
 
-// parseUserTag parses FLYX's subscription user tag "u<id>" (id > 0).
+// parseUserTag parses the subscription user tag "u<id>" (id > 0).
 func parseUserTag(tok string) int64 {
 	if len(tok) < 2 || tok[0] != 'u' {
 		return 0

@@ -34,9 +34,9 @@ func fakeTuneAutomation(t *testing.T) {
 	tuneMeasure = func(context.Context, *tuneDetection, int) (*tuneSample, error) { return &tuneSample{Mbps: 200}, nil }
 	tuneReadTraffic = func(string) (uint64, error) { return 0, nil }
 	tuneTrafficBaseline = 0
-	unit := filepath.Join(filepath.Dir(tuneBackupPath), "flyx-tuning-qdisc.service")
+	unit := filepath.Join(filepath.Dir(tuneBackupPath), "elyra-tuning-qdisc.service")
 	tuneShapeUnitPath = func() string { return unit }
-	t.Setenv("FLUX_AGENT_CONTAINER", "1")
+	t.Setenv("ELYRA_AGENT_CONTAINER", "1")
 	tuningTasks.Lock()
 	tuningTasks.job = nil
 	tuningTasks.cancel = nil

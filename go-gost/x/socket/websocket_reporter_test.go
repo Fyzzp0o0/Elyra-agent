@@ -187,7 +187,7 @@ func TestAgentUpgradeRestartScriptStopsLegacyGostService(t *testing.T) {
 		t.Fatalf("expected script to remove the legacy gost binary, got %s", script)
 	}
 	if !strings.Contains(script, "WorkingDirectory=/etc/gost") {
-		t.Fatalf("expected script to scope cleanup to the legacy FLVX gost service definition, got %s", script)
+		t.Fatalf("expected script to scope cleanup to the Elyra-agent service definition, got %s", script)
 	}
 	if !strings.Contains(script, "systemctl start elyra-agent") {
 		t.Fatalf("expected script to restart flux_agent, got %s", script)
