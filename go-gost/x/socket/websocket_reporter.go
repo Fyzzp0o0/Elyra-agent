@@ -352,11 +352,12 @@ func (w *WebSocketReporter) connect() error {
 
 	// 重新读取 config.json 获取最新的协议配置
 	type LocalConfig struct {
-		Addr   string `json:"addr"`
-		Secret string `json:"secret"`
-		Http   int    `json:"http"`
-		Tls    int    `json:"tls"`
-		Socks  int    `json:"socks"`
+		Addr        string   `json:"addr"`
+		Secret      string   `json:"secret"`
+		Http        int      `json:"http"`
+		Tls         int      `json:"tls"`
+		Socks       int      `json:"socks"`
+		BackupAddrs []string `json:"backup_addrs"`
 	}
 
 	cfg := LocalConfig{Http: w.http, Tls: w.tls, Socks: w.socks}
@@ -364,7 +365,22 @@ func (w *WebSocketReporter) connect() error {
 		_ = json.Unmarshal(b, &cfg)
 	}
 
+	// 主地址候选(不带 via)+ 每个备用地址的候选(带 via=序号,面板据此
+	// 显示"备用连接"徽标);主地址恢复后下一轮重连自动切回。
 	candidates := buildWebSocketCandidates(w.addr, w.secret, w.version, cfg.Http, cfg.Tls, cfg.Socks, w.preferredWSScheme)
+	for i, backup := range cfg.BackupAddrs {
+		if backup = strings.TrimSpace(backup); backup == "" || backup == w.addr {
+			continue
+		}
+		bs := buildWebSocketCandidates(backup, w.secret, w.version, cfg.Http, cfg.Tls, cfg.Socks, w.preferredWSScheme)
+		for _, c := range bs {
+			sep := "&"
+			if !strings.Contains(c, "?") {
+				sep = "?"
+			}
+			candidates = append(candidates, c+sep+"via="+strconv.Itoa(i+1))
+		}
+	}
 
 	dialer := *websocket.DefaultDialer
 	dialer.HandshakeTimeout = 10 * time.Second
@@ -1705,11 +1721,12 @@ func updateLocalConfigJSON(httpVal int, tlsVal int, socksVal int) error {
 
 	// 读取现有配置
 	type LocalConfig struct {
-		Addr   string `json:"addr"`
-		Secret string `json:"secret"`
-		Http   int    `json:"http"`
-		Tls    int    `json:"tls"`
-		Socks  int    `json:"socks"`
+		Addr        string   `json:"addr"`
+		Secret      string   `json:"secret"`
+		Http        int      `json:"http"`
+		Tls         int      `json:"tls"`
+		Socks       int      `json:"socks"`
+		BackupAddrs []string `json:"backup_addrs"`
 	}
 
 	var cfg LocalConfig

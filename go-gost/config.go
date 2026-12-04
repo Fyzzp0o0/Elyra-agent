@@ -19,6 +19,9 @@ type Config struct {
 	Http      int    `json:"http"`
 	Tls       int    `json:"tls"`
 	Socks     int    `json:"socks"`
+	// BackupAddrs 是备用主控地址(主地址 addr 不可达时按序尝试);
+	// 面板据此显示"备用连接"状态。
+	BackupAddrs []string `json:"backup_addrs,omitempty"`
 }
 
 // LoadConfig 加载配置文件
