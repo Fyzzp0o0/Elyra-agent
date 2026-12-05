@@ -49,6 +49,30 @@ jobs:
           echo "version=$VERSION" >> $GITHUB_OUTPUT
           echo "should_build=true" >> $GITHUB_OUTPUT
 
+  verify:
+    name: Verify (build + tests)
+    needs: [check-version, verify]
+    if: needs.check-version.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.25'
+      - name: Vet main module
+        working-directory: ./go-gost
+        run: go vet ./...
+      - name: Test main module
+        working-directory: ./go-gost
+        run: go test -count=1 ./...
+      - name: Vet x module
+        working-directory: ./go-gost/x
+        run: go vet ./...
+      - name: Test x module
+        working-directory: ./go-gost/x
+        run: go test -count=1 ./...
+
   build-gost:
     name: Build & Compress GOST Binary
     needs: check-version
@@ -125,7 +149,7 @@ jobs:
 
   create-release:
     name: Create Agent Release
-    needs: [check-version, build-gost]
+    needs: [check-version, verify, build-gost]
     if: needs.check-version.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     permissions:
