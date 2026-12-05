@@ -40,6 +40,7 @@ type elyraxListener struct {
 	route     string
 	useKCP    bool
 	fec       bool
+	shape     bool
 	ln        net.Listener
 	kcpSrv    *codec.KCPServer
 	accCh     chan net.Conn
@@ -56,6 +57,7 @@ func (l *elyraxListener) Init(md mdata.Metadata) (err error) {
 	l.route = strings.TrimSpace(mdutil.GetString(md, codec.MetadataRouteKey))
 	l.useKCP = mdutil.GetBool(md, "kcp")
 	l.fec = mdutil.GetString(md, "elyrax.fec") == "on"
+	l.shape = mdutil.GetBool(md, "elyrax.shape")
 	secretHex := strings.TrimSpace(mdutil.GetString(md, codec.MetadataSecretKey))
 	if secretHex == "" {
 		return errors.New("elyrax: missing metadata " + codec.MetadataSecretKey)
@@ -158,6 +160,9 @@ func (l *elyraxListener) handshakeAndDeliver(raw net.Conn) {
 			l.logger.Debugf("elyrax: handshake rejected: %v", err)
 		}
 		return
+	}
+	if l.shape {
+		conn.EnableShaping(codec.DefaultPadInterval)
 	}
 	l.pairAndDeliver(conn)
 }

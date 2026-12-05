@@ -42,6 +42,7 @@ type elyraxDialer struct {
 	useKCP   bool
 	adaptive bool
 	fec      string // "on" | "off" | "adaptive"
+	shape    bool   // 轻档特征弱化(包长填充 + 恒速整形)
 	lastLoss atomic.Bool
 	logger   logger.Logger
 	options  dialer.Options
@@ -55,6 +56,7 @@ func (d *elyraxDialer) Init(md mdata.Metadata) (err error) {
 	if d.fec == "" {
 		d.fec = "off"
 	}
+	d.shape = mdutil.GetBool(md, "elyrax.shape")
 	secretHex := strings.TrimSpace(mdutil.GetString(md, codec.MetadataSecretKey))
 	if secretHex == "" {
 		return errors.New("elyrax: missing metadata " + codec.MetadataSecretKey)
@@ -191,6 +193,9 @@ func (d *elyraxDialer) finishHandshake(raw net.Conn) (net.Conn, error) {
 	if err != nil {
 		raw.Close()
 		return nil, fmt.Errorf("elyrax: handshake: %w", err)
+	}
+	if d.shape {
+		conn.EnableShaping(codec.DefaultPadInterval)
 	}
 	return conn, nil
 }

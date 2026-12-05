@@ -48,8 +48,11 @@ type Conn struct {
 	closed bool
 
 	mu        sync.Mutex
+	writeMu   sync.Mutex
 	rtt       time.Duration
 	probeLoss int
+
+	shape *shaper
 }
 
 // payloadSize keeps both handshake messages fixed-length (less
@@ -186,6 +189,11 @@ func (c *Conn) Read(p []byte) (int, error) {
 			copy(reply[1:], plain[1:9])
 			_ = c.writeFrame(FrameReply, reply[1:])
 			continue
+		case FramePadded:
+			c.buf = append([]byte{}, unshapePayload(plain[1:])...)
+			continue
+		case FramePad:
+			continue // 空闲保持帧,丢弃
 		case FrameReply:
 			sent := int64(binary.BigEndian.Uint64(plain[1:9]))
 			rtt := time.Since(time.UnixMilli(sent))
@@ -219,15 +227,17 @@ func (c *Conn) readFrame() ([]byte, error) {
 	return c.sess.Open(frame)
 }
 
-// Write seals one data frame (envelope type 0).
+// Write seals one data frame (envelope type 0;shaping 开启时走填充帧)。
 func (c *Conn) Write(p []byte) (int, error) {
-	if err := c.writeFrame(FrameData, p); err != nil {
+	if err := c.shapeWrite(p); err != nil {
 		return 0, err
 	}
 	return len(p), nil
 }
 
 func (c *Conn) writeFrame(typ byte, p []byte) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
 	frame := make([]byte, 1, 1+len(p))
 	frame[0] = typ
 	frame = append(frame, p...)
@@ -267,6 +277,9 @@ func (c *Conn) Close() error {
 		return nil
 	}
 	c.closed = true
+	if c.shape != nil {
+		c.shape.stop()
+	}
 	return c.Conn.Close()
 }
 
