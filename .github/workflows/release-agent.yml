@@ -51,7 +51,7 @@ jobs:
 
   verify:
     name: Verify (build + tests)
-    needs: [check-version, verify]
+    needs: [check-version]
     if: needs.check-version.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     steps:
@@ -75,7 +75,7 @@ jobs:
 
   build-gost:
     name: Build & Compress GOST Binary
-    needs: check-version
+    needs: [check-version, verify]
     if: needs.check-version.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     steps:
