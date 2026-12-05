@@ -67,12 +67,18 @@ func TestHandshakePSKMismatch(t *testing.T) {
 	rand.Read(a[:])
 	rand.Read(b[:])
 
-	msg1, _, err := HandshakeInitiator(PSK(a[:]), initPriv, respPub, []byte("x"))
+	msg1, finish, err := HandshakeInitiator(PSK(a[:]), initPriv, respPub, []byte("x"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := HandshakeResponder(PSK(b[:]), respPriv, respPub, msg1, []byte("y")); err == nil {
-		t.Fatal("expected PSK mismatch error")
+	// IKpsk2 的 psk 在 msg2 末尾混入:响应方用错误 PSK 处理 msg1 不报错,
+	// 发起方收尾时解不开响应 → 在此处暴露不匹配。
+	reply, _, _, err := HandshakeResponder(PSK(b[:]), respPriv, respPub, msg1, []byte("y"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := finish(reply); err == nil {
+		t.Fatal("expected PSK mismatch error at initiator finish")
 	}
 }
 

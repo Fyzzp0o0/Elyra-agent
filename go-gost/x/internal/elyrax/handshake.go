@@ -27,8 +27,9 @@ var protocolName = []byte("Noise_IKpsk2_25519_ChaChaPoly_SHA256")
 
 // CipherState / SymmetricState per the Noise specification (IKpsk2).
 type symmetricState struct {
-	ck [keySize]byte
-	h  [keySize]byte
+	ck  [keySize]byte
+	h   [keySize]byte
+	key []byte // 握手加密密钥(InitializeKey 产物;nil=未建立)
 }
 
 func hash(data ...[]byte) (out [32]byte) {
@@ -65,25 +66,32 @@ func (ss *symmetricState) mixHash(data []byte) {
 }
 
 func (ss *symmetricState) mixKey(ikm []byte) {
-	k1, _, _ := hkdfKey(ss.ck[:], ikm)
+	k1, k2, _ := hkdfKey(ss.ck[:], ikm)
 	ss.ck = k1
+	ss.key = append([]byte{}, k2[:]...)
 }
 
 // initializeSymmetric mixes the PSK into the symmetric state.
-func (ss *symmetricState) initializeSymmetric(psk []byte) {
+func (ss *symmetricState) initializeSymmetric(prologue []byte) {
 	ss.ck = hash(protocolName)
 	ss.h = hash(protocolName)
-	// MixKeyAndHash(ck, psk):h = HMAC-HASH(h, temp_h)
-	k1, k2, _ := hkdfKey(ss.ck[:], psk)
+	if len(prologue) > 0 {
+		ss.h = hash(ss.h[:], prologue) // MixHash(h, prologue)
+	}
+	ss.key = nil // InitializeKey(empty)
+}
+
+// mixKeyAndHash implements MixKeyAndHash(ikm):ck=k1,h=MixHash(temp_h),
+// 加密密钥 = temp_k(第三输出)。
+func (ss *symmetricState) mixKeyAndHash(ikm []byte) {
+	k1, k2, k3 := hkdfKey(ss.ck[:], ikm)
 	ss.ck = k1
-	ss.h = hmacHash(ss.h[:], k2[:])
+	ss.h = hash(ss.h[:], k2[:])
+	ss.key = append([]byte{}, k3[:]...)
 }
 
 func (ss *symmetricState) encryptAndHash(plaintext []byte) []byte {
-	k1, k2, k3 := hkdfKey(ss.ck[:], nil)
-	ss.ck = k1
-	ss.h = hmacHash(ss.h[:], k2[:])
-	c, err := chacha20poly1305.New(k3[:])
+	c, err := chacha20poly1305.New(ss.key)
 	if err != nil {
 		panic(err)
 	}
@@ -94,10 +102,7 @@ func (ss *symmetricState) encryptAndHash(plaintext []byte) []byte {
 }
 
 func (ss *symmetricState) decryptAndHash(ciphertext []byte) ([]byte, error) {
-	k1, k2, k3 := hkdfKey(ss.ck[:], nil)
-	ss.ck = k1
-	ss.h = hmacHash(ss.h[:], k2[:])
-	c, err := chacha20poly1305.New(k3[:])
+	c, err := chacha20poly1305.New(ss.key)
 	if err != nil {
 		return nil, err
 	}
@@ -144,18 +149,33 @@ func PSK(secret []byte) [32]byte {
 // HandshakeInitiator builds message 1 and returns the responder's reply
 // processing function.
 func HandshakeInitiator(psk, initPriv, respPub [32]byte, payload []byte) (message1 []byte, finish func(reply []byte) (*Session, error), err error) {
+	ephPriv, _, err := GenerateKey()
+	if err != nil {
+		return nil, nil, err
+	}
+	return handshakeInitiatorWithPrologue(psk, initPriv, ephPriv, respPub, nil, payload)
+}
+
+// handshakeInitiator is the testable core: the ephemeral key is injected
+// so golden vectors can be verified byte-for-byte.
+func handshakeInitiator(psk, initPriv, initEphPriv, respPub [32]byte, payload []byte) (message1 []byte, finish func(reply []byte) (*Session, error), err error) {
+	return handshakeInitiatorWithPrologue(psk, initPriv, initEphPriv, respPub, nil, payload)
+}
+
+func handshakeInitiatorWithPrologue(psk, initPriv, initEphPriv, respPub [32]byte, prologue []byte, payload []byte) (message1 []byte, finish func(reply []byte) (*Session, error), err error) {
 	var ss symmetricState
-	ss.initializeSymmetric(psk[:])
+	ss.initializeSymmetric(prologue)
 	ss.mixHash(respPub[:]) // pre-message s
 
-	// 临时密钥对(Noise e)
-	ephPriv, ephPub, err := GenerateKey()
+	ephPriv := initEphPriv
+	ephPub, err := curve25519.X25519(ephPriv[:], curve25519.Basepoint)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	// e
-	ss.mixHash(ephPub[:])
+	// e(PSK 模式:MixHash 后紧跟 MixKey)
+	ss.mixHash(ephPub)
+	ss.mixKey(ephPub)
 	// es = DH(e_i, rs)
 	es, err := curve25519.X25519(ephPriv[:], respPub[:])
 	if err != nil {
@@ -176,15 +196,16 @@ func HandshakeInitiator(psk, initPriv, respPub [32]byte, payload []byte) (messag
 	ss.mixKey(ssDH)
 	sealedPayload := ss.encryptAndHash(payload)
 
-	message1 = append(append(append([]byte{}, ephPub[:]...), sealedStatic...), sealedPayload...)
+	message1 = append(append(append([]byte{}, ephPub...), sealedStatic...), sealedPayload...)
 
 	finish = func(reply []byte) (*Session, error) {
 		if len(reply) < 32+16 {
 			return nil, errors.New("elyrax: 握手响应过短")
 		}
-		r := &symmetricState{ck: ss.ck, h: ss.h}
+		r := &symmetricState{ck: ss.ck, h: ss.h, key: ss.key}
 		re := reply[:32]
 		r.mixHash(re)
+		r.mixKey(re) // PSK 模式 e 令牌
 		// ee = DH(e_i, e_r)
 		ee, err := curve25519.X25519(ephPriv[:], re)
 		if err != nil {
@@ -197,6 +218,7 @@ func HandshakeInitiator(psk, initPriv, respPub [32]byte, payload []byte) (messag
 			return nil, err
 		}
 		r.mixKey(se)
+		r.mixKeyAndHash(psk[:]) // psk2:msg2 末尾混入
 		if _, err := r.decryptAndHash(reply[32:]); err != nil {
 			return nil, err
 		}
@@ -207,11 +229,24 @@ func HandshakeInitiator(psk, initPriv, respPub [32]byte, payload []byte) (messag
 
 // HandshakeResponder processes message 1 and builds the reply.
 func HandshakeResponder(psk, respPriv, respPub [32]byte, message1 []byte, payload []byte) (reply []byte, session *Session, initPayload []byte, err error) {
+	ephPriv, _, err := GenerateKey()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return handshakeResponderWithPrologue(psk, respPriv, ephPriv, respPub, nil, message1, payload)
+}
+
+// handshakeResponder is the testable core with an injected ephemeral key.
+func handshakeResponder(psk, respPriv, respEphPriv, respPub [32]byte, message1 []byte, payload []byte) (reply []byte, session *Session, initPayload []byte, err error) {
+	return handshakeResponderWithPrologue(psk, respPriv, respEphPriv, respPub, nil, message1, payload)
+}
+
+func handshakeResponderWithPrologue(psk, respPriv, respEphPriv, respPub [32]byte, prologue []byte, message1 []byte, payload []byte) (reply []byte, session *Session, initPayload []byte, err error) {
 	if len(message1) < 32+32+16+16 {
 		return nil, nil, nil, errors.New("elyrax: 握手消息过短")
 	}
 	var ss symmetricState
-	ss.initializeSymmetric(psk[:])
+	ss.initializeSymmetric(prologue)
 	ss.mixHash(respPub[:]) // pre-message s
 
 	ie := message1[:32]
@@ -219,6 +254,7 @@ func HandshakeResponder(psk, respPriv, respPub [32]byte, message1 []byte, payloa
 	c2 := message1[32+32+16:]
 
 	ss.mixHash(ie)
+	ss.mixKey(ie) // PSK 模式 e 令牌
 	es, err := curve25519.X25519(respPriv[:], ie)
 	if err != nil {
 		return nil, nil, nil, err
@@ -242,13 +278,15 @@ func HandshakeResponder(psk, respPriv, respPub [32]byte, message1 []byte, payloa
 		return nil, nil, nil, err
 	}
 
-	// message 2: e, ee, se(临时密钥对独立生成)
-	ephPriv, ephPub, err := GenerateKey()
+	// message 2: e, ee, se(临时密钥注入)
+	ephPriv := respEphPriv
+	ephPub, err := curve25519.X25519(ephPriv[:], curve25519.Basepoint)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	r := &symmetricState{ck: ss.ck, h: ss.h}
+	r := &symmetricState{ck: ss.ck, h: ss.h, key: ss.key}
 	r.mixHash(ephPub[:])
+	r.mixKey(ephPub[:]) // PSK 模式 e 令牌
 	// ee = DH(e_r, e_i)
 	ee, err := curve25519.X25519(ephPriv[:], ie)
 	if err != nil {
@@ -261,6 +299,7 @@ func HandshakeResponder(psk, respPriv, respPub [32]byte, message1 []byte, payloa
 		return nil, nil, nil, err
 	}
 	r.mixKey(se)
+	r.mixKeyAndHash(psk[:]) // psk2:msg2 末尾混入
 	sealedPayload := r.encryptAndHash(payload)
 
 	reply = append(append([]byte{}, ephPub[:]...), sealedPayload...)
