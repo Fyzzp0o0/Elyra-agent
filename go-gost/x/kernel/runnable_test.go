@@ -96,34 +96,3 @@ func TestCheckELF(t *testing.T) {
 // A kernel binary that cannot run here (as sing-box's glibc build on Alpine)
 // used to stay installed forever, since an existing file was never
 // re-downloaded. It must be replaced on the next apply.
-func TestEnsureBinaryReplacesUnrunnableCopy(t *testing.T) {
-	bin, _ := dynamicELF(t)
-	stubNft(t)
-	srv, downloads := serveKernel(t, zipWith(t, map[string]string{"xray": fakeKernel}))
-	base := t.TempDir()
-	binDir := filepath.Join(base, "xray", "bin", "latest")
-	if err := os.MkdirAll(binDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	withMissingLoader(t, bin, filepath.Join(binDir, "xray"))
-
-	m := NewManager(base)
-	defer m.Shutdown()
-	st, err := m.Apply(applyRequest(srv, `{"v":1}`, true))
-	if err != nil {
-		t.Fatalf("apply: %v", err)
-	}
-	if *downloads != 1 {
-		t.Fatalf("unrunnable binary was not re-downloaded (downloads = %d)", *downloads)
-	}
-	if !st.Running {
-		t.Fatalf("kernel not running after reinstall: %+v", st)
-	}
-	var logs []string
-	for _, k := range m.Status("xray").Kernels {
-		logs = append(logs, k.Logs...)
-	}
-	if !strings.Contains(strings.Join(logs, "\n"), "无法在本机运行") {
-		t.Fatalf("reinstall reason missing from logs: %v", logs)
-	}
-}

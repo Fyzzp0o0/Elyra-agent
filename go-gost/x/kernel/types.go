@@ -155,8 +155,6 @@ var adapters = map[string]adapter{
 	"singbox": {versionArgs: []string{"version"}},
 	"snell":   {versionArgs: []string{"-v"}},
 	"mieru":   {versionArgs: []string{"version"}},
-	// realm runs the forwards of realm-engine tunnels.
-	"realm": {versionArgs: []string{"-v"}, fixFile: realmFixFile},
 }
 
 // allowedProcessEnvKeys restricts ProcessSpec.Env to the variables a kernel
@@ -170,21 +168,6 @@ var allowedProcessEnvKeys = map[string]bool{
 
 // realmFixFile listens on IPv4 only on hosts without IPv6 sockets: realm,
 // unlike Go, cannot bind [::] there.
-func realmFixFile(name, content string) string {
-	if name != "config.toml" || ipv6Sockets() {
-		return content
-	}
-	return strings.ReplaceAll(content, `listen = "[::]:`, `listen = "0.0.0.0:`)
-}
-
-var ipv6Sockets = func() bool {
-	c, err := net.ListenPacket("udp6", "[::]:0")
-	if err != nil {
-		return false
-	}
-	_ = c.Close()
-	return true
-}
 
 var (
 	safeNamePattern    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
@@ -311,3 +294,16 @@ func (r ApplyRequest) processSpecs() []ProcessSpec {
 	}
 	return []ProcessSpec{{Name: r.Type, Args: r.Args}}
 }
+
+var ipv6Sockets = func() bool {
+	c, err := net.ListenPacket("udp6", "[::]:0")
+	if err != nil {
+		return false
+	}
+	_ = c.Close()
+	return true
+}
+
+// userMarkMax is the largest per-user routing mark the kernel whitelist
+// machinery assigns.
+const userMarkMax = 1024

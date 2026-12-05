@@ -36,7 +36,6 @@ type Manager struct {
 	mu          sync.Mutex
 	restoreOnce sync.Once
 	instances   map[string]*instance
-	nft         *nftCounters
 	onlineIPs   *onlineIPTracker
 	mux         *sniMux
 	// lastNftErr is the last nftables sync failure logged (guarded by mu).
@@ -65,7 +64,6 @@ func NewManager(baseDir string) *Manager {
 	return &Manager{
 		baseDir:   baseDir,
 		instances: make(map[string]*instance),
-		nft:       newNftCounters(baseDir),
 		onlineIPs: newOnlineIPTracker(),
 		mux:       newSNIMux(),
 	}
@@ -188,46 +186,13 @@ func (m *Manager) allUserMarks() []int64 {
 	return ids
 }
 
-// syncNft installs access rules before any protected process starts. Counter
-// failures remain non-fatal for kernels without a whitelist.
+// syncNft is a no-op: nftables support was removed with the port-forward
+// type. Kernel whitelist ports are still recorded, but no rules are pushed.
 func (m *Manager) syncNft() error {
-	err := m.nft.sync(m.allPorts(), m.allUserMarks())
-	if err == nil {
-		m.mu.Lock()
-		m.lastNftErr = ""
-		m.mu.Unlock()
-		return nil
-	}
 	m.mu.Lock()
-	// The same failure repeats on every apply (e.g. no permission in a
-	// container); log it once per kernel instead of on every change.
-	logIt := err.Error() != m.lastNftErr
-	m.lastNftErr = err.Error()
-	var guarded []*instance
-	for _, inst := range m.instances {
-		if logIt {
-			inst.logs.add("[elyra] nftables 规则同步失败: " + err.Error())
-		}
-		if !inst.req.Enabled {
-			continue
-		}
-		for _, port := range inst.req.Ports {
-			if port.Allow != nil {
-				guarded = append(guarded, inst)
-				break
-			}
-		}
-	}
+	m.lastNftErr = ""
 	m.mu.Unlock()
-	if len(guarded) == 0 {
-		return nil
-	}
-	err = fmt.Errorf("入站白名单同步失败，已停止受保护内核: %w", err)
-	for _, inst := range guarded {
-		m.stopProcesses(inst)
-		m.setErr(inst, err)
-	}
-	return err
+	return nil
 }
 
 // ensureBinary installs a binary into dir unless a runnable copy is already
@@ -615,33 +580,17 @@ func (m *Manager) Status(logsFor string) Status {
 	for _, t := range types {
 		out.Kernels = append(out.Kernels, m.state(t, t == logsFor))
 	}
-	if len(m.allPorts()) == 0 {
-		if err := nftAvailable(); err != nil {
-			out.NftError = nftUnavailableText(err)
-		} else {
-			out.NftAvailable = true
-		}
-		return out
-	}
-	counters, users, epoch, err := m.nft.read()
-	if err != nil {
-		out.NftError = err.Error()
-		return out
-	}
-	out.NftAvailable = true
-	out.Counters = counters
-	out.Users = users
-	out.Epoch = epoch
+	// nftables 统计已随端口转发类型移除:计数器字段恒空。
 	return out
 }
 
 // Shutdown stops every kernel process; the persisted state is kept so the
 // next agent start restores them.
-// Uninstall stops every kernel and removes the agent's nftables tables, whose
-// counters, whitelists and port hopping would otherwise outlive the agent.
+// Uninstall stops every kernel; the persisted state is kept so the next
+// agent start restores them.
 func (m *Manager) Uninstall() error {
 	m.Shutdown()
-	return m.nft.removeTables()
+	return nil
 }
 
 func (m *Manager) Shutdown() {
