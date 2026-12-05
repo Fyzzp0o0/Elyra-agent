@@ -40,6 +40,7 @@ type elyraxDialer struct {
 	route    string
 	useKCP   bool
 	adaptive bool
+	fec      string // "on" | "off" | "adaptive"
 	logger   logger.Logger
 	options  dialer.Options
 }
@@ -48,6 +49,10 @@ func (d *elyraxDialer) Init(md mdata.Metadata) (err error) {
 	d.route = strings.TrimSpace(mdutil.GetString(md, codec.MetadataRouteKey))
 	d.useKCP = mdutil.GetBool(md, "kcp")
 	d.adaptive = mdutil.GetBool(md, "elyrax.adaptive")
+	d.fec = strings.TrimSpace(mdutil.GetString(md, "elyrax.fec"))
+	if d.fec == "" {
+		d.fec = "off"
+	}
 	secretHex := strings.TrimSpace(mdutil.GetString(md, codec.MetadataSecretKey))
 	if secretHex == "" {
 		return errors.New("elyrax: missing metadata " + codec.MetadataSecretKey)
@@ -144,7 +149,11 @@ func (d *elyraxDialer) dialTCP(ctx context.Context, addr string, options dialer.
 }
 
 func (d *elyraxDialer) dialKCP(ctx context.Context, addr string, options dialer.DialOptions) (net.Conn, error) {
-	sess, err := codec.DialKCP(addr, d.secret)
+	return d.dialKCPWithFEC(addr, d.fec == "on")
+}
+
+func (d *elyraxDialer) dialKCPWithFEC(addr string, fec bool) (net.Conn, error) {
+	sess, err := codec.DialKCP(addr, d.secret, fec)
 	if err != nil {
 		return nil, err
 	}

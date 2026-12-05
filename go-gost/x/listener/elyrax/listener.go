@@ -39,6 +39,7 @@ type elyraxListener struct {
 	secret    []byte
 	route     string
 	useKCP    bool
+	fec       bool
 	ln        net.Listener
 	kcpSrv    *codec.KCPServer
 	accCh     chan net.Conn
@@ -54,6 +55,7 @@ type elyraxListener struct {
 func (l *elyraxListener) Init(md mdata.Metadata) (err error) {
 	l.route = strings.TrimSpace(mdutil.GetString(md, codec.MetadataRouteKey))
 	l.useKCP = mdutil.GetBool(md, "kcp")
+	l.fec = mdutil.GetString(md, "elyrax.fec") == "on"
 	secretHex := strings.TrimSpace(mdutil.GetString(md, codec.MetadataSecretKey))
 	if secretHex == "" {
 		return errors.New("elyrax: missing metadata " + codec.MetadataSecretKey)
@@ -80,7 +82,7 @@ func (l *elyraxListener) Init(md mdata.Metadata) (err error) {
 		// UDP/KCP 同端口双栈(竞速拨号的接收侧)
 		pc, err := net.ListenPacket("udp", l.options.Addr)
 		if err == nil {
-			srv, serr := codec.ServeKCP(pc, secret)
+			srv, serr := codec.ServeKCP(pc, secret, l.fec)
 			if serr != nil {
 				pc.Close()
 			} else {

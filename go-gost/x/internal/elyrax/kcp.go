@@ -18,11 +18,22 @@ const (
 	kcpRcvWnd = 4096
 )
 
-// KCPDataShards/KCPParityShards:blockcrypt 缓冲契约要求无扩展。
+// FEC 关:KCPDataShards/KCPParityShards = 0/0;FEC 开(2+1 冗余):
+// 实测 kcp-go 的 BlockCrypt 与 FEC 可共存(roundtrip 验证通过)。
 const (
 	KCPDataShards   = 0
 	KCPParityShards = 0
+
+	FECDataShards   = 2
+	FECParityShards = 1
 )
+
+func kcpShards(fec bool) (int, int) {
+	if fec {
+		return FECDataShards, FECParityShards
+	}
+	return KCPDataShards, KCPParityShards
+}
 
 // NewKCPBlockCrypt builds the segment cipher (ChaCha20) hiding the KCP
 // header; the AEAD frame layer above provides integrity.
@@ -80,12 +91,13 @@ type KCPServer struct {
 	ln *kcp.Listener
 }
 
-func ServeKCP(conn net.PacketConn, secret []byte) (*KCPServer, error) {
+func ServeKCP(conn net.PacketConn, secret []byte, fec bool) (*KCPServer, error) {
 	block, err := NewKCPBlockCrypt(secret)
 	if err != nil {
 		return nil, err
 	}
-	ln, err := kcp.ServeConn(block, KCPDataShards, KCPParityShards, conn)
+	ds, ps := kcpShards(fec)
+	ln, err := kcp.ServeConn(block, ds, ps, conn)
 	if err != nil {
 		return nil, err
 	}
@@ -109,12 +121,13 @@ func (s *KCPServer) Close() error {
 }
 
 // DialKCP establishes a configured KCP session to addr.
-func DialKCP(addr string, secret []byte) (*kcp.UDPSession, error) {
+func DialKCP(addr string, secret []byte, fec bool) (*kcp.UDPSession, error) {
 	block, err := NewKCPBlockCrypt(secret)
 	if err != nil {
 		return nil, err
 	}
-	sess, err := kcp.DialWithOptions(addr, block, KCPDataShards, KCPParityShards)
+	ds, ps := kcpShards(fec)
+	sess, err := kcp.DialWithOptions(addr, block, ds, ps)
 	if err != nil {
 		return nil, fmt.Errorf("elyrax: kcp dial: %w", err)
 	}
