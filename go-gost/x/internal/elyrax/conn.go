@@ -50,7 +50,7 @@ type Conn struct {
 // fingerprint, trivial framing).
 const payloadSize = 64
 
-func buildPayload(route string, token []byte) []byte {
+func BuildPayload(route string, token []byte) []byte {
 	p := make([]byte, payloadSize)
 	p[0] = 1 // version
 	binary.BigEndian.PutUint32(p[1:5], uint32(len(route)))
@@ -90,7 +90,7 @@ func NewConn(raw net.Conn, secret []byte, route string, payload []byte) (*Conn, 
 	psk := PSK(secret)
 	// 响应方回复载荷固定 64B
 	if len(payload) != payloadSize {
-		payload = buildPayload(route, nil)
+		payload = BuildPayload(route, nil)
 	}
 	reply, sess, initPayload, err := HandshakeResponder(psk, staticPriv, staticPub, msg1, payload)
 	if err != nil {

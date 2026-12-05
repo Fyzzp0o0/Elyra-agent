@@ -41,7 +41,7 @@ func TestConnRoundTrip(t *testing.T) {
 	}
 	token := make([]byte, 32)
 	rand.Read(token)
-	client, err := DialElyraX(raw, secret[:], route, buildPayload(route, token))
+	client, err := DialElyraX(raw, secret[:], route, BuildPayload(route, token))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func TestConnWrongSecret(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := DialElyraX(raw, b[:], "rule-1", buildPayload("rule-1", make([]byte, 32)))
+	c, err := DialElyraX(raw, b[:], "rule-1", BuildPayload("rule-1", make([]byte, 32)))
 	if err == nil {
 		// 发起方可能成功建连但服务端拒绝;校验双方都报错
 		c.Close()
