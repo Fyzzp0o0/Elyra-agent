@@ -9,6 +9,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/go-gost/core/listener"
 	"github.com/go-gost/core/logger"
@@ -35,17 +36,19 @@ func NewListener(opts ...listener.Option) listener.Listener {
 }
 
 type elyraxListener struct {
-	secret  []byte
-	route   string
-	useKCP  bool
-	ln      net.Listener
-	kcpSrv  *codec.KCPServer
-	accCh   chan net.Conn
-	done    chan struct{}
-	once    sync.Once
-	mu      sync.Mutex
-	logger  logger.Logger
-	options listener.Options
+	secret    []byte
+	route     string
+	useKCP    bool
+	ln        net.Listener
+	kcpSrv    *codec.KCPServer
+	accCh     chan net.Conn
+	done      chan struct{}
+	once      sync.Once
+	mu        sync.Mutex
+	pending   map[string]*codec.Conn
+	pendingMu sync.Mutex
+	logger    logger.Logger
+	options   listener.Options
 }
 
 func (l *elyraxListener) Init(md mdata.Metadata) (err error) {
@@ -65,6 +68,7 @@ func (l *elyraxListener) Init(md mdata.Metadata) (err error) {
 	l.secret = secret
 	l.accCh = make(chan net.Conn, 16)
 	l.done = make(chan struct{})
+	l.pending = make(map[string]*codec.Conn)
 	base := &net.ListenConfig{}
 	ln, err := base.Listen(contextBackground(), "tcp", l.options.Addr)
 	if err != nil {
@@ -153,6 +157,36 @@ func (l *elyraxListener) handshakeAndDeliver(raw net.Conn) {
 		}
 		return
 	}
+	l.pairAndDeliver(conn)
+}
+
+// pairAndDeliver pairs the TCP and KCP conns of one dialer (same session
+// token) into a PairConn; a lone conn is delivered after a short grace.
+func (l *elyraxListener) pairAndDeliver(conn *codec.Conn) {
+	key := string(conn.Token)
+	l.pendingMu.Lock()
+	other, ok := l.pending[key]
+	if ok {
+		delete(l.pending, key)
+		l.pendingMu.Unlock()
+		l.deliver(codec.NewPairConn(other, conn))
+		return
+	}
+	l.pending[key] = conn
+	l.pendingMu.Unlock()
+	time.AfterFunc(1500*time.Millisecond, func() {
+		l.pendingMu.Lock()
+		if l.pending[key] != conn {
+			l.pendingMu.Unlock()
+			return
+		}
+		delete(l.pending, key)
+		l.pendingMu.Unlock()
+		l.deliver(conn)
+	})
+}
+
+func (l *elyraxListener) deliver(conn net.Conn) {
 	select {
 	case l.accCh <- conn:
 	case <-l.done:

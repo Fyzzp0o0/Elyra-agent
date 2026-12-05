@@ -1,0 +1,210 @@
+package elyrax
+
+import (
+	"errors"
+	"net"
+	"sync"
+	"time"
+)
+
+// Payload envelope for the switching layer:
+//
+//	[1B type][payload]
+//
+//	type 0 = data, 1 = probe request, 2 = probe reply(后 8B = 发送方时间戳 ms)
+const (
+	FrameData  = 0
+	FrameProbe = 1
+	FrameReply = 2
+)
+
+// PairConn owns two transport conns (TCP + UDP/KCP) speaking the SAME
+// session (identical keys/counters). Each direction independently picks
+// its sending transport from quality probes; the receive side reads from
+// both and feeds the shared session, so a switch never breaks the stream.
+type PairConn struct {
+	mu      sync.Mutex
+	a, b    *Conn // active / standby(可变)
+	active  *Conn
+	metrics [2]*linkQuality
+	quit    chan struct{}
+	once    sync.Once
+
+	readCh  chan []byte
+	readErr error
+	pending []byte
+}
+
+type linkQuality struct {
+	mu      sync.Mutex
+	rtt     time.Duration
+	loss    int // 连续未应答探测数
+	score   int
+	activeS bool
+}
+
+// NewPairConn builds the switching pair; both conns must share a session.
+func NewPairConn(a, b *Conn) *PairConn {
+	p := &PairConn{
+		a:       a,
+		b:       b,
+		active:  a,
+		metrics: [2]*linkQuality{{activeS: true}, {}},
+		readCh:  make(chan []byte, 64),
+		quit:    make(chan struct{}),
+	}
+	go p.readLoop(a)
+	if b != nil {
+		go p.readLoop(b)
+	}
+	go p.monitor()
+	return p
+}
+
+// AddLink attaches the standby transport after establishment.
+func (p *PairConn) AddLink(c *Conn) {
+	p.mu.Lock()
+	if p.b == nil {
+		p.b = c
+		go p.readLoop(c)
+	}
+	p.mu.Unlock()
+}
+
+func (p *PairConn) Read(dst []byte) (int, error) {
+	p.mu.Lock()
+	if len(p.pending) > 0 {
+		n := copy(dst, p.pending)
+		p.pending = p.pending[n:]
+		p.mu.Unlock()
+		return n, nil
+	}
+	p.mu.Unlock()
+	select {
+	case buf := <-p.readCh:
+		n := copy(dst, buf)
+		p.mu.Lock()
+		if n < len(buf) {
+			p.pending = buf[n:]
+		}
+		p.mu.Unlock()
+		return n, nil
+	case <-p.quit:
+		return 0, p.readErr
+	}
+}
+
+func (p *PairConn) Write(b []byte) (int, error) {
+	p.mu.Lock()
+	conn := p.active
+	p.mu.Unlock()
+	if _, err := conn.Write(b); err != nil {
+		return 0, err
+	}
+	return len(b), nil
+}
+
+func (p *PairConn) Close() error {
+	p.once.Do(func() {
+		close(p.quit)
+		p.a.Close()
+		if p.b != nil && p.b != p.a {
+			p.b.Close()
+		}
+	})
+	return nil
+}
+
+func (p *PairConn) LocalAddr() net.Addr  { return p.a.LocalAddr() }
+func (p *PairConn) RemoteAddr() net.Addr { return p.a.RemoteAddr() }
+func (p *PairConn) SetDeadline(t time.Time) error {
+	p.a.SetDeadline(t)
+	if p.b != nil && p.b != p.a {
+		p.b.SetDeadline(t)
+	}
+	return nil
+}
+func (p *PairConn) SetReadDeadline(t time.Time) error {
+	p.a.SetReadDeadline(t)
+	if p.b != nil && p.b != p.a {
+		p.b.SetReadDeadline(t)
+	}
+	return nil
+}
+func (p *PairConn) SetWriteDeadline(t time.Time) error {
+	p.a.SetWriteDeadline(t)
+	if p.b != nil && p.b != p.a {
+		p.b.SetWriteDeadline(t)
+	}
+	return nil
+}
+
+// readLoop feeds decrypted payloads into the shared queue.
+func (p *PairConn) readLoop(c *Conn) {
+	for {
+		buf := make([]byte, 32*1024)
+		n, err := c.Read(buf)
+		if err != nil {
+			p.readErr = err
+			p.Close()
+			return
+		}
+		if n == 0 {
+			continue
+		}
+		select {
+		case p.readCh <- append([]byte{}, buf[:n]...):
+		case <-p.quit:
+			return
+		}
+	}
+}
+
+// monitor probes both links and switches the active one when the active
+// link degrades for 3 consecutive samples (迟滞防抖).
+func (p *PairConn) monitor() {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	badStreak := 0
+	for {
+		select {
+		case <-p.quit:
+			return
+		case <-tick.C:
+			p.mu.Lock()
+			links := [2]*Conn{p.a, p.b}
+			active := p.active
+			p.mu.Unlock()
+			for _, c := range links {
+				if c != nil {
+					c.sendProbe()
+				}
+			}
+			p.mu.Lock()
+			if p.b == nil {
+				p.mu.Unlock()
+				continue
+			}
+			ar, al := active.quality()
+			standby := p.a
+			if active == p.a {
+				standby = p.b
+			}
+			br, bl := standby.quality()
+			aBad := al > 2 || ar > 500*time.Millisecond
+			bGood := bl == 0 && br < 500*time.Millisecond
+			if aBad && bGood {
+				badStreak++
+			} else {
+				badStreak = 0
+			}
+			if badStreak >= 3 {
+				p.active = standby
+				badStreak = 0
+			}
+			p.mu.Unlock()
+		}
+	}
+}
+
+var _ = errors.New

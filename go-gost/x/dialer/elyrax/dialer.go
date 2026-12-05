@@ -96,6 +96,23 @@ func (d *elyraxDialer) dialRace(ctx context.Context, addr string, options dialer
 		select {
 		case res := <-ch:
 			if res.err == nil {
+				// 首成功立即返回(不拖建连);第二路到达后作为备用链路附加
+				if i == 0 {
+					go func() {
+						select {
+						case second := <-ch:
+							if second.err == nil {
+								if pc, ok := res.conn.(*codec.PairConn); ok {
+									pc.AddLink(second.conn.(*codec.Conn))
+									return
+								}
+								second.conn.Close()
+							}
+						case <-ctx.Done():
+						}
+					}()
+					return codec.NewPairConn(res.conn.(*codec.Conn), nil), nil
+				}
 				return res.conn, nil
 			}
 			if firstErr == nil {

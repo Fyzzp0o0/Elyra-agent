@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/curve25519"
@@ -42,8 +43,13 @@ type Conn struct {
 	net.Conn
 	sess   *Session
 	Route  string
+	Token  []byte // 32B 会话令牌(双传输配对)
 	buf    []byte // 解封后的读缓冲
 	closed bool
+
+	mu        sync.Mutex
+	rtt       time.Duration
+	probeLoss int
 }
 
 // payloadSize keeps both handshake messages fixed-length (less
@@ -98,7 +104,7 @@ func NewConn(raw net.Conn, secret []byte, route string, payload []byte) (*Conn, 
 		return nil, err
 	}
 	// 校验发起方载荷里的路由标识
-	initRoute, _, err := parsePayload(initPayload)
+	initRoute, initToken, err := parsePayload(initPayload)
 	if err != nil {
 		raw.Close()
 		return nil, err
@@ -111,7 +117,7 @@ func NewConn(raw net.Conn, secret []byte, route string, payload []byte) (*Conn, 
 		raw.Close()
 		return nil, err
 	}
-	return &Conn{Conn: raw, sess: sess, Route: route}, nil
+	return &Conn{Conn: raw, sess: sess, Route: route, Token: initToken}, nil
 }
 
 // DialElyraX performs the initiator side of the handshake over an already
@@ -157,39 +163,92 @@ func DialElyraX(raw net.Conn, secret []byte, route string, payload []byte) (*Con
 	return &Conn{Conn: raw, sess: sess, Route: route}, nil
 }
 
-// Read decrypts the next frame: 10B 头(计数器+长度)→ 按长度读密文。
+// Read decrypts the next data frame (probe/reply frames are handled
+// internally and never surface to the caller).
 func (c *Conn) Read(p []byte) (int, error) {
-	for len(c.buf) == 0 {
-		header := make([]byte, 10)
-		if _, err := readFull(c.Conn, header); err != nil {
-			return 0, err
+	for {
+		if len(c.buf) > 0 {
+			n := copy(p, c.buf)
+			c.buf = c.buf[n:]
+			return n, nil
 		}
-		plainLen := int(binary.LittleEndian.Uint16(header[8:10]))
-		if plainLen > 64*1024 {
-			return 0, errors.New("elyrax: 帧过大")
-		}
-		body := make([]byte, plainLen+tagSize)
-		if _, err := readFull(c.Conn, body); err != nil {
-			return 0, err
-		}
-		frame := append(append([]byte{}, header...), body...)
-		plain, err := c.sess.Open(frame)
+		plain, err := c.readFrame()
 		if err != nil {
 			return 0, err
 		}
-		c.buf = plain
+		if len(plain) == 0 {
+			continue
+		}
+		switch plain[0] {
+		case FrameProbe:
+			reply := make([]byte, 9)
+			reply[0] = FrameReply
+			copy(reply[1:], plain[1:9])
+			_ = c.writeFrame(FrameReply, reply[1:])
+			continue
+		case FrameReply:
+			sent := int64(binary.BigEndian.Uint64(plain[1:9]))
+			rtt := time.Since(time.UnixMilli(sent))
+			c.mu.Lock()
+			if rtt > 0 && rtt < 10*time.Second {
+				c.rtt = (c.rtt + rtt) / 2
+			}
+			c.probeLoss = 0
+			c.mu.Unlock()
+			continue
+		default:
+			c.buf = append([]byte{}, plain[1:]...)
+		}
 	}
-	n := copy(p, c.buf)
-	c.buf = c.buf[n:]
-	return n, nil
 }
 
-// Write seals one frame.
+func (c *Conn) readFrame() ([]byte, error) {
+	header := make([]byte, 10)
+	if _, err := readFull(c.Conn, header); err != nil {
+		return nil, err
+	}
+	plainLen := int(binary.LittleEndian.Uint16(header[8:10]))
+	if plainLen > 64*1024 {
+		return nil, errors.New("elyrax: 帧过大")
+	}
+	body := make([]byte, plainLen+tagSize)
+	if _, err := readFull(c.Conn, body); err != nil {
+		return nil, err
+	}
+	frame := append(append([]byte{}, header...), body...)
+	return c.sess.Open(frame)
+}
+
+// Write seals one data frame (envelope type 0).
 func (c *Conn) Write(p []byte) (int, error) {
-	if err := c.writeAll(c.sess.Seal(p)); err != nil {
+	if err := c.writeFrame(FrameData, p); err != nil {
 		return 0, err
 	}
 	return len(p), nil
+}
+
+func (c *Conn) writeFrame(typ byte, p []byte) error {
+	frame := make([]byte, 1, 1+len(p))
+	frame[0] = typ
+	frame = append(frame, p...)
+	return c.writeAll(c.sess.Seal(frame))
+}
+
+// sendProbe emits a probe frame and accounts a loss tick.
+func (c *Conn) sendProbe() {
+	ts := make([]byte, 8)
+	binary.BigEndian.PutUint64(ts, uint64(time.Now().UnixMilli()))
+	_ = c.writeFrame(FrameProbe, ts)
+	c.mu.Lock()
+	c.probeLoss++
+	c.mu.Unlock()
+}
+
+// quality returns the smoothed RTT and consecutive probe losses.
+func (c *Conn) quality() (time.Duration, int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.rtt, c.probeLoss
 }
 
 func (c *Conn) writeAll(b []byte) error {
