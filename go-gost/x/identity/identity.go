@@ -13,8 +13,10 @@ func Env(name string) string {
 }
 
 func installation(executable string) (dir, binary, service string) {
-	if filepath.Base(executable) == AgentName {
-		return filepath.Dir(executable), executable, AgentName
+	// 就地升级原则:升级运行中的二进制本身。默认路径只用于无法
+	// 定位运行文件的情况(如测试环境)。
+	if filepath.IsAbs(executable) && filepath.Base(executable) != "" {
+		return filepath.Dir(executable), executable, filepath.Base(executable)
 	}
 	return "/etc/elyra-agent", "/etc/elyra-agent/elyra-agent", AgentName
 }

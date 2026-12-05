@@ -1695,9 +1695,11 @@ func buildAgentRestartScript(tmpPath, binaryPath string) string {
 
 // Both native service managers use the name of the installed executable.
 func agentServiceCommand(binaryPath, action string) string {
-	name := identity.AgentName
-	if filepath.Base(binaryPath) == "flux_agent" {
-		name = "flux_agent"
+	// 服务名 = 运行中二进制的名字(旧安装的 flyx-agent/flux_agent 服务
+	// 亦按此命名),与 installer 写入的单元一致。
+	name := filepath.Base(binaryPath)
+	if name == "" || name == "." || name == string(filepath.Separator) {
+		name = identity.AgentName
 	}
 	return "(if command -v rc-service >/dev/null 2>&1 && [ -f /etc/alpine-release ]; then rc-service " + name + " " + action + "; else systemctl " + action + " " + name + "; fi)"
 }
