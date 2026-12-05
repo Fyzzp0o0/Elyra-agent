@@ -37,7 +37,9 @@ func NewListener(opts ...listener.Option) listener.Listener {
 type elyraxListener struct {
 	secret  []byte
 	route   string
+	useKCP  bool
 	ln      net.Listener
+	kcpSrv  *codec.KCPServer
 	accCh   chan net.Conn
 	done    chan struct{}
 	once    sync.Once
@@ -48,6 +50,7 @@ type elyraxListener struct {
 
 func (l *elyraxListener) Init(md mdata.Metadata) (err error) {
 	l.route = strings.TrimSpace(mdutil.GetString(md, codec.MetadataRouteKey))
+	l.useKCP = mdutil.GetBool(md, "kcp")
 	secretHex := strings.TrimSpace(mdutil.GetString(md, codec.MetadataSecretKey))
 	if secretHex == "" {
 		return errors.New("elyrax: missing metadata " + codec.MetadataSecretKey)
@@ -69,6 +72,19 @@ func (l *elyraxListener) Init(md mdata.Metadata) (err error) {
 	}
 	l.ln = ln
 	go l.acceptLoop()
+	if l.useKCP {
+		// UDP/KCP 同端口双栈(竞速拨号的接收侧)
+		pc, err := net.ListenPacket("udp", l.options.Addr)
+		if err == nil {
+			srv, serr := codec.ServeKCP(pc, secret)
+			if serr != nil {
+				pc.Close()
+			} else {
+				l.kcpSrv = srv
+				go l.kcpAcceptLoop()
+			}
+		}
+	}
 	return nil
 }
 
@@ -97,6 +113,9 @@ func (l *elyraxListener) Close() error {
 		if l.ln != nil {
 			l.ln.Close()
 		}
+		if l.kcpSrv != nil {
+			l.kcpSrv.Close()
+		}
 	})
 	return nil
 }
@@ -113,6 +132,16 @@ func (l *elyraxListener) acceptLoop() {
 			return
 		}
 		go l.handshakeAndDeliver(raw)
+	}
+}
+
+func (l *elyraxListener) kcpAcceptLoop() {
+	for {
+		sess, err := l.kcpSrv.Accept()
+		if err != nil {
+			return
+		}
+		go l.handshakeAndDeliver(sess)
 	}
 }
 

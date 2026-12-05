@@ -36,14 +36,18 @@ func NewDialer(opts ...dialer.Option) dialer.Dialer {
 }
 
 type elyraxDialer struct {
-	secret  []byte
-	route   string
-	logger  logger.Logger
-	options dialer.Options
+	secret   []byte
+	route    string
+	useKCP   bool
+	adaptive bool
+	logger   logger.Logger
+	options  dialer.Options
 }
 
 func (d *elyraxDialer) Init(md mdata.Metadata) (err error) {
 	d.route = strings.TrimSpace(mdutil.GetString(md, codec.MetadataRouteKey))
+	d.useKCP = mdutil.GetBool(md, "kcp")
+	d.adaptive = mdutil.GetBool(md, "elyrax.adaptive")
 	secretHex := strings.TrimSpace(mdutil.GetString(md, codec.MetadataSecretKey))
 	if secretHex == "" {
 		return errors.New("elyrax: missing metadata " + codec.MetadataSecretKey)
@@ -59,13 +63,55 @@ func (d *elyraxDialer) Init(md mdata.Metadata) (err error) {
 	return nil
 }
 
-// Dial establishes one TCP connection and performs the IKpsk2 handshake,
-// returning the AEAD-framed conn.
+// Dial establishes a tunnel connection. With kcp enabled it races TCP and
+// UDP/KCP; without kcp it dials TCP only.
 func (d *elyraxDialer) Dial(ctx context.Context, addr string, opts ...dialer.DialOption) (net.Conn, error) {
 	var options dialer.DialOptions
 	for _, opt := range opts {
 		opt(&options)
 	}
+	if d.useKCP {
+		return d.dialRace(ctx, addr, options)
+	}
+	return d.dialTCP(ctx, addr, options)
+}
+
+// dialRace races the TCP and UDP/KCP paths; the first successful
+// handshake wins and the loser is closed.
+func (d *elyraxDialer) dialRace(ctx context.Context, addr string, options dialer.DialOptions) (net.Conn, error) {
+	type result struct {
+		conn net.Conn
+		err  error
+	}
+	ch := make(chan result, 2)
+	race := func(dialFn func() (net.Conn, error)) {
+		conn, err := dialFn()
+		ch <- result{conn, err}
+	}
+	go race(func() (net.Conn, error) { return d.dialTCP(ctx, addr, options) })
+	go race(func() (net.Conn, error) { return d.dialKCP(ctx, addr, options) })
+
+	var firstErr error
+	for i := 0; i < 2; i++ {
+		select {
+		case res := <-ch:
+			if res.err == nil {
+				return res.conn, nil
+			}
+			if firstErr == nil {
+				firstErr = res.err
+			}
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	return nil, errors.New("elyrax: both transports failed")
+}
+
+func (d *elyraxDialer) dialTCP(ctx context.Context, addr string, options dialer.DialOptions) (net.Conn, error) {
 	var raw net.Conn
 	var err error
 	if options.Dialer != nil {
@@ -77,6 +123,23 @@ func (d *elyraxDialer) Dial(ctx context.Context, addr string, opts ...dialer.Dia
 	if err != nil {
 		return nil, fmt.Errorf("elyrax: dial: %w", err)
 	}
+	return d.finishHandshake(raw)
+}
+
+func (d *elyraxDialer) dialKCP(ctx context.Context, addr string, options dialer.DialOptions) (net.Conn, error) {
+	sess, err := codec.DialKCP(addr, d.secret)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := d.finishHandshake(sess)
+	if err != nil {
+		sess.Close()
+		return nil, err
+	}
+	return conn, nil
+}
+
+func (d *elyraxDialer) finishHandshake(raw net.Conn) (net.Conn, error) {
 	token := make([]byte, 32)
 	if _, err := rand.Read(token); err != nil {
 		raw.Close()
