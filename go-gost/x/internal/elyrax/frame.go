@@ -1,0 +1,170 @@
+package elyrax
+
+import (
+	"crypto/cipher"
+	"crypto/hkdf"
+	"crypto/sha256"
+	"encoding/binary"
+	"errors"
+	"sync"
+	"time"
+)
+
+// RekeyBytes is the per-direction byte budget after which the session key
+// is rolled (deterministic: both sides roll at the same boundary).
+const RekeyBytes = 1 << 30 // 1 GiB
+
+// IdleRekeyAfter triggers a rekey on the next frame after a quiescent
+// period, per direction.
+const IdleRekeyAfter = 30 * time.Minute
+
+// ReplayWindowSize is the sliding anti-replay window in frames.
+const ReplayWindowSize = 1024
+
+// Frame layout: [8B counter][ciphertext || 16B tag]. The AEAD nonce is
+// 0x00000000 || counter (96 bit), derived like WireGuard's.
+type Session struct {
+	sendKey, recvKey [keySize]byte
+	sendCipher       cipher.AEAD
+	recvCipher       cipher.AEAD
+
+	mu         sync.Mutex
+	sendCtr    uint64
+	recvCtr    uint64
+	sentBytes  uint64
+	recvBytes  uint64
+	lastSend   time.Time
+	lastRecv   time.Time
+	recvWindow *replayWindow
+}
+
+func newSession(sendKey, recvKey [keySize]byte) *Session {
+	s := &Session{
+		sendKey:    sendKey,
+		recvKey:    recvKey,
+		recvWindow: newReplayWindow(),
+		lastSend:   time.Now(),
+		lastRecv:   time.Now(),
+	}
+	s.sendCipher = newAEAD(s.sendKey)
+	s.recvCipher = newAEAD(s.recvKey)
+	return s
+}
+
+// Seal encrypts one frame. Rekey happens before sealing when the byte
+// budget or the idle timer demands it.
+func (s *Session) Seal(plaintext []byte) []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sentBytes >= RekeyBytes || time.Since(s.lastSend) > IdleRekeyAfter {
+		s.rollKey(true)
+	}
+	var nonce [nonceSize]byte
+	binary.LittleEndian.PutUint64(nonce[4:], s.sendCtr)
+	out := s.sendCipher.Seal(nil, nonce[:], plaintext, nil)
+	frame := make([]byte, 8, 8+len(out))
+	binary.LittleEndian.PutUint64(frame, s.sendCtr)
+	frame = append(frame, out...)
+	s.sendCtr++
+	s.sentBytes += uint64(len(plaintext))
+	s.lastSend = time.Now()
+	return frame
+}
+
+// ErrReplay is returned when a frame's counter falls outside the window or
+// repeats (anti-replay).
+var ErrReplay = errors.New("elyrax: 重放帧被丢弃")
+
+// Open decrypts one frame and enforces the replay window.
+func (s *Session) Open(frame []byte) ([]byte, error) {
+	if len(frame) < 8+tagSize {
+		return nil, errors.New("elyrax: 帧过短")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	counter := binary.LittleEndian.Uint64(frame[:8])
+	if !s.recvWindow.check(counter) {
+		return nil, ErrReplay
+	}
+	if s.recvBytes >= RekeyBytes || time.Since(s.lastRecv) > IdleRekeyAfter {
+		s.rollKey(false)
+	}
+	var nonce [nonceSize]byte
+	binary.LittleEndian.PutUint64(nonce[4:], counter)
+	plain, err := s.recvCipher.Open(nil, nonce[:], frame[8:], nil)
+	if err != nil {
+		return nil, err
+	}
+	s.recvWindow.mark(counter)
+	if counter >= s.recvCtr {
+		s.recvCtr = counter + 1
+	}
+	s.recvBytes += uint64(len(plain))
+	s.lastRecv = time.Now()
+	return plain, nil
+}
+
+// rollKey derives the next key for one direction from the current one.
+// Both sides derive identically because the trigger conditions are
+// symmetric (byte counters and frame cadence).
+func (s *Session) rollKey(send bool) {
+	var k1, k2 [keySize]byte
+	if send {
+		out, _ := hkdf.Key(sha256.New, s.sendKey[:], nil, "elyrax-rekey", 64)
+		copy(k1[:], out[:32])
+		copy(k2[:], out[32:])
+		s.sendKey = k1
+		s.sendCipher = newAEAD(s.sendKey)
+		s.sendCtr = 0
+		s.sentBytes = 0
+	} else {
+		out, _ := hkdf.Key(sha256.New, s.recvKey[:], nil, "elyrax-rekey", 64)
+		copy(k1[:], out[:32])
+		copy(k2[:], out[32:])
+		s.recvKey = k1
+		s.recvCipher = newAEAD(s.recvKey)
+		s.recvCtr = 0
+		s.recvBytes = 0
+	}
+	_ = k2
+}
+
+type replayWindow struct {
+	max  uint64
+	seen map[uint64]bool
+}
+
+func newReplayWindow() *replayWindow {
+	return &replayWindow{seen: make(map[uint64]bool, ReplayWindowSize*2)}
+}
+
+func (w *replayWindow) check(c uint64) bool {
+	if c+ReplayWindowSize <= w.max {
+		return false // too old
+	}
+	if c <= w.max && w.seen[c] {
+		return false // duplicate
+	}
+	return true
+}
+
+func (w *replayWindow) mark(c uint64) {
+	w.seen[c] = true
+	if c > w.max {
+		w.max = c
+	}
+	// prune entries older than the window
+	for k := range w.seen {
+		if k+ReplayWindowSize <= w.max {
+			delete(w.seen, k)
+		}
+	}
+}
+
+func newAEAD(key [keySize]byte) cipher.AEAD {
+	aead, err := newAEADErr(key)
+	if err != nil {
+		panic(err)
+	}
+	return aead
+}
