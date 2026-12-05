@@ -206,9 +206,9 @@ func HandshakeInitiator(psk, initPriv, respPub [32]byte, payload []byte) (messag
 }
 
 // HandshakeResponder processes message 1 and builds the reply.
-func HandshakeResponder(psk, respPriv, respPub [32]byte, message1 []byte, payload []byte) (reply []byte, session *Session, err error) {
+func HandshakeResponder(psk, respPriv, respPub [32]byte, message1 []byte, payload []byte) (reply []byte, session *Session, initPayload []byte, err error) {
 	if len(message1) < 32+32+16+16 {
-		return nil, nil, errors.New("elyrax: 握手消息过短")
+		return nil, nil, nil, errors.New("elyrax: 握手消息过短")
 	}
 	var ss symmetricState
 	ss.initializeSymmetric(psk[:])
@@ -221,47 +221,48 @@ func HandshakeResponder(psk, respPriv, respPub [32]byte, message1 []byte, payloa
 	ss.mixHash(ie)
 	es, err := curve25519.X25519(respPriv[:], ie)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	ss.mixKey(es)
 	isPadded, err := ss.decryptAndHash(c1)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if len(isPadded) < keySize {
-		return nil, nil, ErrPSKMismatch
+		return nil, nil, nil, ErrPSKMismatch
 	}
 	is := isPadded[:keySize]
 	ssDH, err := curve25519.X25519(respPriv[:], is)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	ss.mixKey(ssDH)
-	if _, err := ss.decryptAndHash(c2); err != nil {
-		return nil, nil, err
+	decPayload, err := ss.decryptAndHash(c2)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 
 	// message 2: e, ee, se(临时密钥对独立生成)
 	ephPriv, ephPub, err := GenerateKey()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	r := &symmetricState{ck: ss.ck, h: ss.h}
 	r.mixHash(ephPub[:])
 	// ee = DH(e_r, e_i)
 	ee, err := curve25519.X25519(ephPriv[:], ie)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	r.mixKey(ee)
 	// se = DH(e_r, s_i)
 	se, err := curve25519.X25519(ephPriv[:], is)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	r.mixKey(se)
 	sealedPayload := r.encryptAndHash(payload)
 
 	reply = append(append([]byte{}, ephPub[:]...), sealedPayload...)
-	return reply, r.split(false), nil
+	return reply, r.split(false), decPayload, nil
 }

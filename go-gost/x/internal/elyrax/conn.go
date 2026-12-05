@@ -1,0 +1,242 @@
+package elyrax
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"net"
+	"time"
+
+	"golang.org/x/crypto/curve25519"
+)
+
+// Metadata keys pushed by the panel to the agent runtime.
+const (
+	MetadataSecretKey = "elyrax.secret"
+	MetadataRouteKey  = "elyrax.route"
+)
+
+// RouteFromSecret derives the responder static key from the shared tunnel
+// secret: every node holding the secret derives the same static pair, so
+// any hop node can terminate the tunnel (load-balancing friendly).
+func RouteFromSecret(secret []byte) (static [32]byte) {
+	out := hash(secret, []byte("elyrax-static"))
+	copy(static[:], out[:])
+	// X25519 要求私钥 clamping;HKDF 输出的前 32 字节直接作私钥使用
+	// (curve25519.X25519 内部会做 clamping)。
+	return
+}
+
+// StaticPublic returns the public half of a static private key.
+func StaticPublic(priv [32]byte) (pub [32]byte, err error) {
+	b, err := curve25519.X25519(priv[:], curve25519.Basepoint)
+	if err != nil {
+		return
+	}
+	copy(pub[:], b)
+	return
+}
+
+// Conn wraps a net.Conn with the ElyraX frame session.
+type Conn struct {
+	net.Conn
+	sess   *Session
+	Route  string
+	buf    []byte // 解封后的读缓冲
+	closed bool
+}
+
+// payloadSize keeps both handshake messages fixed-length (less
+// fingerprint, trivial framing).
+const payloadSize = 64
+
+func buildPayload(route string, token []byte) []byte {
+	p := make([]byte, payloadSize)
+	p[0] = 1 // version
+	binary.BigEndian.PutUint32(p[1:5], uint32(len(route)))
+	copy(p[5:], route)
+	copy(p[32:], token) // 32B session token(offset 32)
+	return p
+}
+
+func parsePayload(p []byte) (route string, token []byte, err error) {
+	if len(p) < payloadSize || p[0] != 1 {
+		return "", nil, errors.New("elyrax: 载荷格式错误")
+	}
+	rlen := binary.BigEndian.Uint32(p[1:5])
+	if rlen > 27 || int(rlen)+5 > 32 {
+		return "", nil, errors.New("elyrax: 路由标识过长")
+	}
+	route = string(p[5 : 5+rlen])
+	token = p[32:64]
+	return
+}
+
+// NewConn upgrades an existing connection: read the first handshake
+// message, respond, and wrap both directions in AEAD frames.
+func NewConn(raw net.Conn, secret []byte, route string, payload []byte) (*Conn, error) {
+	// 服务端(响应方);msg1 固定长度 = 32(e) + 48(静态密文) + 16+64(载荷密文)
+	msg1 := make([]byte, 32+48+16+payloadSize)
+	if _, err := readFull(raw, msg1); err != nil {
+		raw.Close()
+		return nil, fmt.Errorf("elyrax: read handshake: %w", err)
+	}
+	staticPriv := RouteFromSecret(secret)
+	_, staticPub, err := GenerateKeyPair(staticPriv)
+	if err != nil {
+		raw.Close()
+		return nil, err
+	}
+	psk := PSK(secret)
+	// 响应方回复载荷固定 64B
+	if len(payload) != payloadSize {
+		payload = buildPayload(route, nil)
+	}
+	reply, sess, initPayload, err := HandshakeResponder(psk, staticPriv, staticPub, msg1, payload)
+	if err != nil {
+		raw.Close()
+		return nil, err
+	}
+	// 校验发起方载荷里的路由标识
+	initRoute, _, err := parsePayload(initPayload)
+	if err != nil {
+		raw.Close()
+		return nil, err
+	}
+	if initRoute != route {
+		raw.Close()
+		return nil, errors.New("elyrax: 路由标识不匹配")
+	}
+	if _, err := raw.Write(reply); err != nil {
+		raw.Close()
+		return nil, err
+	}
+	return &Conn{Conn: raw, sess: sess, Route: route}, nil
+}
+
+// DialElyraX performs the initiator side of the handshake over an already
+// connected transport and returns the wrapped Conn.
+func DialElyraX(raw net.Conn, secret []byte, route string, payload []byte) (*Conn, error) {
+	// 响应方静态公钥由共享 secret 派生
+	respStatic := RouteFromSecret(secret)
+	respPub, err := StaticPublic(respStatic)
+	if err != nil {
+		raw.Close()
+		return nil, err
+	}
+	initPriv, _, err := GenerateKey()
+	if err != nil {
+		raw.Close()
+		return nil, err
+	}
+	// 载荷固定 64B;reply 固定 32 + 16 + 64
+	if len(payload) != payloadSize {
+		raw.Close()
+		return nil, errors.New("elyrax: 载荷长度必须为 64B")
+	}
+	psk := PSK(secret)
+	msg1, finish, err := HandshakeInitiator(psk, initPriv, respPub, payload)
+	if err != nil {
+		raw.Close()
+		return nil, err
+	}
+	if _, err := raw.Write(msg1); err != nil {
+		raw.Close()
+		return nil, err
+	}
+	reply := make([]byte, 32+16+payloadSize)
+	if _, err := readFull(raw, reply); err != nil {
+		raw.Close()
+		return nil, fmt.Errorf("elyrax: read reply: %w", err)
+	}
+	sess, err := finish(reply)
+	if err != nil {
+		raw.Close()
+		return nil, err
+	}
+	return &Conn{Conn: raw, sess: sess, Route: route}, nil
+}
+
+// Read decrypts the next frame: 10B 头(计数器+长度)→ 按长度读密文。
+func (c *Conn) Read(p []byte) (int, error) {
+	for len(c.buf) == 0 {
+		header := make([]byte, 10)
+		if _, err := readFull(c.Conn, header); err != nil {
+			return 0, err
+		}
+		plainLen := int(binary.LittleEndian.Uint16(header[8:10]))
+		if plainLen > 64*1024 {
+			return 0, errors.New("elyrax: 帧过大")
+		}
+		body := make([]byte, plainLen+tagSize)
+		if _, err := readFull(c.Conn, body); err != nil {
+			return 0, err
+		}
+		frame := append(append([]byte{}, header...), body...)
+		plain, err := c.sess.Open(frame)
+		if err != nil {
+			return 0, err
+		}
+		c.buf = plain
+	}
+	n := copy(p, c.buf)
+	c.buf = c.buf[n:]
+	return n, nil
+}
+
+// Write seals one frame.
+func (c *Conn) Write(p []byte) (int, error) {
+	if err := c.writeAll(c.sess.Seal(p)); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+func (c *Conn) writeAll(b []byte) error {
+	for len(b) > 0 {
+		n, err := c.Conn.Write(b)
+		if err != nil {
+			return err
+		}
+		b = b[n:]
+	}
+	return nil
+}
+
+func (c *Conn) Close() error {
+	if c.closed {
+		return nil
+	}
+	c.closed = true
+	return c.Conn.Close()
+}
+
+func (c *Conn) SetDeadline(t time.Time) error      { return c.Conn.SetDeadline(t) }
+func (c *Conn) SetReadDeadline(t time.Time) error  { return c.Conn.SetReadDeadline(t) }
+func (c *Conn) SetWriteDeadline(t time.Time) error { return c.Conn.SetWriteDeadline(t) }
+
+func readFull(r net.Conn, b []byte) (int, error) {
+	total := 0
+	for total < len(b) {
+		n, err := r.Read(b[total:])
+		total += n
+		if err != nil {
+			return total, err
+		}
+		if n == 0 {
+			return total, errors.New("elyrax: short read")
+		}
+	}
+	return total, nil
+}
+
+// GenerateKeyPair 由私钥派生公钥(测试与运行时共用)。
+func GenerateKeyPair(priv [32]byte) (key [32]byte, pub [32]byte, err error) {
+	key = priv
+	b, err := curve25519.X25519(priv[:], curve25519.Basepoint)
+	if err != nil {
+		return
+	}
+	copy(pub[:], b)
+	return
+}

@@ -21,8 +21,9 @@ const IdleRekeyAfter = 30 * time.Minute
 // ReplayWindowSize is the sliding anti-replay window in frames.
 const ReplayWindowSize = 1024
 
-// Frame layout: [8B counter][ciphertext || 16B tag]. The AEAD nonce is
-// 0x00000000 || counter (96 bit), derived like WireGuard's.
+// Frame layout: [8B counter][2B plaintext length][ciphertext || 16B tag].
+// The AEAD nonce is 0x00000000 || counter (96 bit), derived like
+// WireGuard's; the 2B length lets a stream transport delimit frames.
 type Session struct {
 	sendKey, recvKey [keySize]byte
 	sendCipher       cipher.AEAD
@@ -62,8 +63,9 @@ func (s *Session) Seal(plaintext []byte) []byte {
 	var nonce [nonceSize]byte
 	binary.LittleEndian.PutUint64(nonce[4:], s.sendCtr)
 	out := s.sendCipher.Seal(nil, nonce[:], plaintext, nil)
-	frame := make([]byte, 8, 8+len(out))
+	frame := make([]byte, 10, 10+len(out))
 	binary.LittleEndian.PutUint64(frame, s.sendCtr)
+	binary.LittleEndian.PutUint16(frame[8:], uint16(len(plaintext)))
 	frame = append(frame, out...)
 	s.sendCtr++
 	s.sentBytes += uint64(len(plaintext))
@@ -77,7 +79,7 @@ var ErrReplay = errors.New("elyrax: 重放帧被丢弃")
 
 // Open decrypts one frame and enforces the replay window.
 func (s *Session) Open(frame []byte) ([]byte, error) {
-	if len(frame) < 8+tagSize {
+	if len(frame) < 10+tagSize {
 		return nil, errors.New("elyrax: 帧过短")
 	}
 	s.mu.Lock()
@@ -89,9 +91,13 @@ func (s *Session) Open(frame []byte) ([]byte, error) {
 	if s.recvBytes >= RekeyBytes || time.Since(s.lastRecv) > IdleRekeyAfter {
 		s.rollKey(false)
 	}
+	plainLen := int(binary.LittleEndian.Uint16(frame[8:10]))
+	if len(frame) != 10+plainLen+tagSize {
+		return nil, errors.New("elyrax: 帧长度字段不符")
+	}
 	var nonce [nonceSize]byte
 	binary.LittleEndian.PutUint64(nonce[4:], counter)
-	plain, err := s.recvCipher.Open(nil, nonce[:], frame[8:], nil)
+	plain, err := s.recvCipher.Open(nil, nonce[:], frame[10:], nil)
 	if err != nil {
 		return nil, err
 	}

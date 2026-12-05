@@ -23,7 +23,7 @@ func testSessions(t *testing.T) (initiator, responder *Session) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reply, rSess, err := HandshakeResponder(psk, rPriv, rPub, msg1, []byte("ok"))
+	reply, rSess, _, err := HandshakeResponder(psk, rPriv, rPub, msg1, []byte("ok"))
 	if err != nil {
 		t.Fatal(err)
 	}

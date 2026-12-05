@@ -28,7 +28,7 @@ func TestHandshakeRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reply, respSession, err := HandshakeResponder(psk, respPriv, respPub, msg1, respPayload)
+	reply, respSession, _, err := HandshakeResponder(psk, respPriv, respPub, msg1, respPayload)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,13 +71,13 @@ func TestHandshakePSKMismatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := HandshakeResponder(PSK(b[:]), respPriv, respPub, msg1, []byte("y")); err == nil {
+	if _, _, _, err := HandshakeResponder(PSK(b[:]), respPriv, respPub, msg1, []byte("y")); err == nil {
 		t.Fatal("expected PSK mismatch error")
 	}
 }
 
 func TestHandshakeRejectsShortMessage(t *testing.T) {
-	_, _, err := HandshakeResponder([32]byte{}, [32]byte{}, [32]byte{}, []byte("short"), nil)
+	_, _, _, err := HandshakeResponder([32]byte{}, [32]byte{}, [32]byte{}, []byte("short"), nil)
 	if err == nil {
 		t.Fatal("expected error for short message")
 	}
