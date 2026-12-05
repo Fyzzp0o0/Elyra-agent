@@ -30,6 +30,10 @@ type PairConn struct {
 	quit    chan struct{}
 	once    sync.Once
 
+	// OnQuality 每个监控周期回调一次,参数 = active 链路的连续丢包数。
+	// 供拨号器记录近期链路质量,指导下一次建连是否启用 FEC。
+	OnQuality func(loss int)
+
 	readCh  chan []byte
 	readErr error
 	pending []byte
@@ -191,6 +195,9 @@ func (p *PairConn) monitor() {
 				standby = p.b
 			}
 			br, bl := standby.quality()
+			if p.OnQuality != nil {
+				p.OnQuality(al)
+			}
 			aBad := al > 2 || ar > 500*time.Millisecond
 			bGood := bl == 0 && br < 500*time.Millisecond
 			if aBad && bGood {

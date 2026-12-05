@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"sync/atomic"
 
 	"github.com/go-gost/core/dialer"
 	"github.com/go-gost/core/logger"
@@ -41,6 +42,7 @@ type elyraxDialer struct {
 	useKCP   bool
 	adaptive bool
 	fec      string // "on" | "off" | "adaptive"
+	lastLoss atomic.Bool
 	logger   logger.Logger
 	options  dialer.Options
 }
@@ -116,7 +118,15 @@ func (d *elyraxDialer) dialRace(ctx context.Context, addr string, options dialer
 						case <-ctx.Done():
 						}
 					}()
-					return codec.NewPairConn(res.conn.(*codec.Conn), nil), nil
+					pair := codec.NewPairConn(res.conn.(*codec.Conn), nil)
+					pair.OnQuality = func(loss int) {
+						if loss >= 3 {
+							d.lastLoss.Store(true)
+						} else if loss == 0 {
+							d.lastLoss.Store(false)
+						}
+					}
+					return pair, nil
 				}
 				return res.conn, nil
 			}
@@ -149,7 +159,13 @@ func (d *elyraxDialer) dialTCP(ctx context.Context, addr string, options dialer.
 }
 
 func (d *elyraxDialer) dialKCP(ctx context.Context, addr string, options dialer.DialOptions) (net.Conn, error) {
-	return d.dialKCPWithFEC(addr, d.fec == "on")
+	fecOn := d.fec == "on" || (d.fec == "adaptive" && d.lastLoss.Load())
+	return d.dialKCPWithFEC(addr, fecOn)
+}
+
+// fecEnabledForDial exposes the FEC decision (测试用)。
+func (d *elyraxDialer) fecEnabledForDial() bool {
+	return d.fec == "on" || (d.fec == "adaptive" && d.lastLoss.Load())
 }
 
 func (d *elyraxDialer) dialKCPWithFEC(addr string, fec bool) (net.Conn, error) {
