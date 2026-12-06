@@ -15,10 +15,10 @@ func TestEnvironmentVariables(t *testing.T) {
 
 func TestInstallationFollowsRunningBinary(t *testing.T) {
 	for _, tc := range []struct{ executable, dir, binary, service string }{
-		{"/etc/elyra-agent/elyra-agent", "/etc/elyra-agent", "/etc/elyra-agent/elyra-agent", "elyra-agent"},
+		{"/etc/Elyra-Agent/Elyra-Agent", "/etc/Elyra-Agent", "/etc/Elyra-Agent/Elyra-Agent", "Elyra-Agent"},
 		// 旧安装/自定义路径:就地升级
 		{"/tmp/test-agent", "/tmp", "/tmp/test-agent", "test-agent"},
-		{"/etc/flyx-agent/flyx-agent", "/etc/flyx-agent", "/etc/flyx-agent/flyx-agent", "flyx-agent"},
+		{"/etc/Elyra-Agent/Elyra-Agent.old", "/etc/Elyra-Agent", "/etc/Elyra-Agent/Elyra-Agent.old", "Elyra-Agent.old"},
 	} {
 		t.Run(tc.executable, func(t *testing.T) {
 			dir, binary, service := installation(tc.executable)

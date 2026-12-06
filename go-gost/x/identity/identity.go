@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 )
 
-const AgentName = "elyra-agent"
+const AgentName = "Elyra-Agent"
 
 func Env(name string) string {
 	return os.Getenv(name)
@@ -18,7 +18,7 @@ func installation(executable string) (dir, binary, service string) {
 	if filepath.IsAbs(executable) && filepath.Base(executable) != "" {
 		return filepath.Dir(executable), executable, filepath.Base(executable)
 	}
-	return "/etc/elyra-agent", "/etc/elyra-agent/elyra-agent", AgentName
+	return "/etc/Elyra-Agent", "/etc/Elyra-Agent/Elyra-Agent", AgentName
 }
 
 func DataDir() string {

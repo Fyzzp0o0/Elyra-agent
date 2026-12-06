@@ -214,11 +214,11 @@ var wsDial = func(dialer *websocket.Dialer, rawURL string, header http.Header) (
 
 // nodeSecretHeader carries the node secret in the WebSocket handshake
 // instead of the URL query, so it never lands in access logs or proxies.
-const nodeSecretHeader = "X-Flyx-Secret"
+const nodeSecretHeader = "X-Elyra-Secret"
 
 // nodeBootstrapHeader carries the one-time bootstrap token used for first
 // registration (installed nodes are issued a long-term secret in return).
-const nodeBootstrapHeader = "X-Flyx-Bootstrap"
+const nodeBootstrapHeader = "X-Elyra-Bootstrap"
 
 // NewWebSocketReporter 创建一个新的WebSocket报告器
 func NewWebSocketReporter(serverURL string, secret string) *WebSocketReporter {
