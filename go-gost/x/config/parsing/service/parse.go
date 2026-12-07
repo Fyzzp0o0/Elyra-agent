@@ -370,8 +370,6 @@ func ParseService(cfg *config.ServiceConfig) (service.Service, error) {
 		fmt.Println("服务名以_tls结尾，跳过观察器启用")
 	} else if cfg.Observer != "" {
 		observer = registry.ObserverRegistry().Get(cfg.Observer)
-	} else if pStats != nil {
-		observer = registry.ObserverRegistry().Get("console")
 	}
 
 	s := xservice.NewService(cfg.Name, ln, h,

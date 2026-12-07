@@ -40,7 +40,6 @@ type elyraxDialer struct {
 	secret   []byte
 	route    string
 	useKCP   bool
-	adaptive bool
 	fec      string // "on" | "off" | "adaptive"
 	shape    bool   // 轻档特征弱化(包长填充 + 恒速整形)
 	lastLoss atomic.Bool
@@ -51,7 +50,6 @@ type elyraxDialer struct {
 func (d *elyraxDialer) Init(md mdata.Metadata) (err error) {
 	d.route = strings.TrimSpace(mdutil.GetString(md, codec.MetadataRouteKey))
 	d.useKCP = mdutil.GetBool(md, "kcp")
-	d.adaptive = mdutil.GetBool(md, "elyrax.adaptive")
 	d.fec = strings.TrimSpace(mdutil.GetString(md, "elyrax.fec"))
 	if d.fec == "" {
 		d.fec = "off"

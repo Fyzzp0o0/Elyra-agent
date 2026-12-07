@@ -166,26 +166,6 @@ func (m *Manager) persist() {
 	_ = writeFileAtomic(m.statePath(), b, 0o600)
 }
 
-func (m *Manager) allPorts() []Port {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	var ports []Port
-	for _, inst := range m.instances {
-		ports = append(ports, inst.req.Ports...)
-	}
-	return ports
-}
-
-func (m *Manager) allUserMarks() []int64 {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	var ids []int64
-	for _, inst := range m.instances {
-		ids = append(ids, inst.req.UserMarks...)
-	}
-	return ids
-}
-
 // syncNft is a no-op: nftables support was removed with the port-forward
 // type. Kernel whitelist ports are still recorded, but no rules are pushed.
 func (m *Manager) syncNft() error {

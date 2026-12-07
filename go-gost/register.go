@@ -22,6 +22,7 @@ import (
 	// Register dialers
 	_ "github.com/go-gost/x/dialer/direct"
 	_ "github.com/go-gost/x/dialer/dtls"
+	_ "github.com/go-gost/x/dialer/elyrax"
 	_ "github.com/go-gost/x/dialer/ftcp"
 	_ "github.com/go-gost/x/dialer/grpc"
 	_ "github.com/go-gost/x/dialer/http2"
@@ -33,7 +34,6 @@ import (
 	_ "github.com/go-gost/x/dialer/obfs/tls"
 	_ "github.com/go-gost/x/dialer/pht"
 	_ "github.com/go-gost/x/dialer/quic"
-	_ "github.com/go-gost/x/dialer/elyrax"
 	_ "github.com/go-gost/x/dialer/serial"
 	_ "github.com/go-gost/x/dialer/ssh"
 	_ "github.com/go-gost/x/dialer/sshd"
@@ -71,6 +71,7 @@ import (
 	// Register listeners
 	_ "github.com/go-gost/x/listener/dns"
 	_ "github.com/go-gost/x/listener/dtls"
+	_ "github.com/go-gost/x/listener/elyrax"
 	_ "github.com/go-gost/x/listener/ftcp"
 	_ "github.com/go-gost/x/listener/grpc"
 	_ "github.com/go-gost/x/listener/http2"
@@ -87,7 +88,6 @@ import (
 	_ "github.com/go-gost/x/listener/redirect/udp"
 	_ "github.com/go-gost/x/listener/rtcp"
 	_ "github.com/go-gost/x/listener/rudp"
-	_ "github.com/go-gost/x/listener/elyrax"
 	_ "github.com/go-gost/x/listener/serial"
 	_ "github.com/go-gost/x/listener/ssh"
 	_ "github.com/go-gost/x/listener/sshd"

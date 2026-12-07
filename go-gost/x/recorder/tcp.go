@@ -22,12 +22,6 @@ func TimeoutTCPRecorderOption(timeout time.Duration) TCPRecorderOption {
 	}
 }
 
-func LogTCPRecorderOption(log logger.Logger) TCPRecorderOption {
-	return func(opts *tcpRecorderOptions) {
-		opts.log = log
-	}
-}
-
 type tcpRecorder struct {
 	addr   string
 	dialer *net.Dialer

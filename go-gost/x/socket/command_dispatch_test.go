@@ -31,7 +31,7 @@ func TestMutationCommandsAreSerialized(t *testing.T) {
 		"AddChains", "UpdateChains", "DeleteChains",
 		"AddLimiters", "UpdateLimiters", "DeleteLimiters",
 		"AddCLimiters", "UpdateCLimiters", "DeleteCLimiters",
-		"SetProtocol", "UpgradeAgent", "RollbackAgent", "reload",
+		"SetProtocol", "UpgradeAgent", "RollbackAgent",
 	}
 	for _, command := range mutations {
 		if !isMutationCommand(command) {

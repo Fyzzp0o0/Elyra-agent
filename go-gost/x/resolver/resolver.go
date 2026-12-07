@@ -35,12 +35,6 @@ type options struct {
 
 type Option func(opts *options)
 
-func DomainOption(domain string) Option {
-	return func(opts *options) {
-		opts.domain = domain
-	}
-}
-
 func LoggerOption(logger logger.Logger) Option {
 	return func(opts *options) {
 		opts.logger = logger
