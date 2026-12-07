@@ -227,7 +227,7 @@ test_install_agent_writes_json_safe_config() (
 
   SERVICE_MANAGER="systemd"
   INSTALL_DIR=$(mktemp -d)
-  AGENT_SYSTEMD_SERVICE_FILE="$INSTALL_DIR/elyra-agent.service"
+  AGENT_SYSTEMD_SERVICE_FILE="$INSTALL_DIR/Elyra-Agent.service"
   SERVER_ADDR='panel"addr'
   SECRET='sec\ret"1'
   DOWNLOAD_URL="https://example.com/gost"
@@ -283,8 +283,8 @@ test_install_agent_uses_openrc() (
 
   local temp_root
   temp_root=$(mktemp -d)
-  INSTALL_DIR="$temp_root/elyra-agent"
-  AGENT_OPENRC_SERVICE_FILE="$temp_root/init.d/elyra-agent"
+  INSTALL_DIR="$temp_root/Elyra-Agent"
+  AGENT_OPENRC_SERVICE_FILE="$temp_root/init.d/Elyra-Agent"
   SERVICE_MANAGER="openrc"
   SERVER_ADDR="panel.example.com:443"
   SECRET="secret"
@@ -351,7 +351,7 @@ test_remove_agent_service_uses_openrc() (
   local temp_root
   temp_root=$(mktemp -d)
   SERVICE_MANAGER="openrc"
-  AGENT_OPENRC_SERVICE_FILE="$temp_root/init.d/elyra-agent"
+  AGENT_OPENRC_SERVICE_FILE="$temp_root/init.d/Elyra-Agent"
   mkdir -p "$(dirname "$AGENT_OPENRC_SERVICE_FILE")"
   : > "$AGENT_OPENRC_SERVICE_FILE"
 
@@ -370,9 +370,9 @@ test_remove_agent_service_uses_openrc() (
   disable_agent_service
   remove_agent_service
 
-  [[ "$rc_service_calls" == *"stop"* ]] || fail "OpenRC uninstall should stop elyra-agent"
+  [[ "$rc_service_calls" == *"stop"* ]] || fail "OpenRC uninstall should stop Elyra-Agent"
   [[ "$rc_update_calls" == *"del $AGENT_NAME default"* ]] || \
-    fail "OpenRC uninstall should remove elyra-agent from the default runlevel"
+    fail "OpenRC uninstall should remove Elyra-Agent from the default runlevel"
   [[ ! -e "$AGENT_OPENRC_SERVICE_FILE" ]] || fail "OpenRC uninstall should remove its service file"
 )
 

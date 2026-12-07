@@ -26,9 +26,9 @@ test_version_precedence() (
 
 test_new_install_uses_elyra_identity() (
   load_script install.sh
-  [[ "$INSTALL_DIR" == "/etc/elyra-agent" ]] || fail "INSTALL_DIR=$INSTALL_DIR"
-  [[ "$AGENT_NAME" == "elyra-agent" ]] || fail "AGENT_NAME=$AGENT_NAME"
-  [[ "$AGENT_SYSTEMD_SERVICE_FILE" == "/etc/systemd/system/elyra-agent.service" ]]
+  [[ "$INSTALL_DIR" == "/etc/Elyra-Agent" ]] || fail "INSTALL_DIR=$INSTALL_DIR"
+  [[ "$AGENT_NAME" == "Elyra-Agent" ]] || fail "AGENT_NAME=$AGENT_NAME"
+  [[ "$AGENT_SYSTEMD_SERVICE_FILE" == "/etc/systemd/system/Elyra-Agent.service" ]]
 )
 
 test_repo_points_to_elyra_agent() (

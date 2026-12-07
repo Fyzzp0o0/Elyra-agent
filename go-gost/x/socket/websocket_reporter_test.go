@@ -200,6 +200,17 @@ func TestAgentUpgradeRestartScriptStopsLegacyGostService(t *testing.T) {
 	}
 }
 
+func TestAgentUpgradeRestartScriptUsesElyraAgentIdentity(t *testing.T) {
+	script := buildAgentRestartScript("/tmp/Elyra-Agent.new", "/etc/Elyra-Agent/Elyra-Agent")
+
+	if !strings.Contains(script, "systemctl stop Elyra-Agent") {
+		t.Fatalf("expected script to stop Elyra-Agent, got %s", script)
+	}
+	if !strings.Contains(script, "systemctl start Elyra-Agent") {
+		t.Fatalf("expected script to restart Elyra-Agent, got %s", script)
+	}
+}
+
 func TestStartWebSocketReporterWithConfigPreservesProtocolDefaultsWithoutConfigFile(t *testing.T) {
 	origDial := wsDial
 	defer func() { wsDial = origDial }()

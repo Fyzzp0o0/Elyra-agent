@@ -50,15 +50,15 @@ get_architecture() {
 }
 
 # 安装目录
-INSTALL_DIR="${ELYRA_AGENT_DIR:-/etc/elyra-agent}"
-AGENT_NAME="elyra-agent"
-AGENT_SYSTEMD_SERVICE_FILE="/etc/systemd/system/elyra-agent.service"
-AGENT_OPENRC_SERVICE_FILE="/etc/init.d/elyra-agent"
+INSTALL_DIR="${ELYRA_AGENT_DIR:-/etc/Elyra-Agent}"
+AGENT_NAME="Elyra-Agent"
+AGENT_SYSTEMD_SERVICE_FILE="/etc/systemd/system/Elyra-Agent.service"
+AGENT_OPENRC_SERVICE_FILE="/etc/init.d/Elyra-Agent"
 
 resolve_agent_installation() {
   local etc_root="${AGENT_ETC_ROOT:-/etc}"
-  AGENT_NAME="elyra-agent"
-  INSTALL_DIR="$etc_root/elyra-agent"
+  AGENT_NAME="Elyra-Agent"
+  INSTALL_DIR="$etc_root/Elyra-Agent"
   AGENT_SYSTEMD_SERVICE_FILE="$etc_root/systemd/system/$AGENT_NAME.service"
   AGENT_OPENRC_SERVICE_FILE="$etc_root/init.d/$AGENT_NAME"
 }
@@ -415,7 +415,7 @@ write_agent_service() {
       mkdir -p "$(dirname "$AGENT_SYSTEMD_SERVICE_FILE")"
       cat > "$AGENT_SYSTEMD_SERVICE_FILE" <<EOF
 [Unit]
-Description=Elyra-agent Proxy Service
+Description=Elyra-Agent Proxy Service
 After=network.target
 
 [Service]
@@ -696,14 +696,14 @@ update_agent() {
 
 # 卸载功能
 uninstall_agent() {
-  echo "🗑️ 开始卸载 Elyra-agent..."
+  echo "🗑️ 开始卸载 Elyra-Agent..."
   ensure_service_manager || return 1
   if [[ ! -d "$INSTALL_DIR" ]]; then
-    echo "❌ Elyra-agent 未安装。"
+    echo "❌ Elyra-Agent 未安装。"
     return 1
   fi
 
-  read -p "确认卸载 Elyra-agent 吗？此操作将删除所有相关文件 (y/N): " confirm
+  read -p "确认卸载 Elyra-Agent 吗？此操作将删除所有相关文件 (y/N): " confirm
   if [[ "$confirm" != "y" && "$confirm" != "Y" ]]; then
     echo "❌ 取消卸载"
     return 0
