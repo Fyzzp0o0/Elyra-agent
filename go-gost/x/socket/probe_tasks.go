@@ -4,10 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math/rand"
+	"net"
 	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
+	"golang.org/x/net/icmp"
+	"golang.org/x/net/ipv4"
+	"golang.org/x/net/ipv6"
 )
 
 // Panel-pushed continuous probe tasks (the topology canvas' drag links).
@@ -106,16 +111,19 @@ func (w *WebSocketReporter) runProbeRound() {
 	var wg sync.WaitGroup
 	now := time.Now().UnixMilli()
 
-	// One pool for TCP probes; ICMP tasks join a separate pool in the ICMP
-	// batch so a stuck ICMP socket never delays TCP measurements.
-	sem := w.probeTCPPool
+	// One pool for TCP probes and a separate one for ICMP/both probes, so a
+	// slow ICMP socket never head-of-line-blocks the TCP measurements.
 	for _, task := range tasks {
+		sem := w.probeTCPPool
+		if task.Mode != "tcp" {
+			sem = w.probeICMPPool
+		}
 		wg.Add(1)
-		go func(t probeTask) {
+		go func(t probeTask, pool chan struct{}) {
 			defer wg.Done()
 			select {
-			case sem <- struct{}{}:
-				defer func() { <-sem }()
+			case pool <- struct{}{}:
+				defer func() { <-pool }()
 			case <-w.ctx.Done():
 				return
 			}
@@ -134,15 +142,39 @@ func (w *WebSocketReporter) runProbeRound() {
 					res.LatencyMs = avg
 					res.LossPct = loss
 				}
-			default:
-				// ICMP modes land with the ICMP batch; keep the task but
-				// report it as pending rather than silently dropping it.
-				res.Error = "icmp 探测模式将在后续版本支持"
+			case "icmp":
+				lat, err := icmpPingHost(ctx, t.Host, 3*time.Second)
+				if err != nil {
+					res.Error = err.Error()
+					res.LossPct = 100
+				} else {
+					res.OK = true
+					res.LatencyMs = lat
+				}
+			case "both":
+				tcpLat, tcpLoss, tcpErr := tcpPingHost(ctx, t.Host, t.Port, 1, probeTimeoutMS)
+				icmpLat, icmpErr := icmpPingHost(ctx, t.Host, 3*time.Second)
+				tcpOK := tcpErr == nil && tcpLoss < 100
+				icmpOK := icmpErr == nil
+				res.OK = tcpOK || icmpOK
+				switch {
+				case tcpOK && icmpOK:
+					res.LatencyMs = min(tcpLat, icmpLat)
+				case tcpOK:
+					res.LatencyMs = tcpLat
+					res.LossPct = 50
+				case icmpOK:
+					res.LatencyMs = icmpLat
+					res.LossPct = 50
+				default:
+					res.LossPct = 100
+					res.Error = firstErr(tcpErr, icmpErr)
+				}
 			}
 			mu.Lock()
 			results = append(results, res)
 			mu.Unlock()
-		}(task)
+		}(task, sem)
 	}
 	wg.Wait()
 
@@ -171,4 +203,88 @@ func (w *WebSocketReporter) sendProbeReport(results []probeResult) error {
 		return fmt.Errorf("写入探测结果失败: %v", err)
 	}
 	return nil
+}
+
+// icmpPingHost sends one ICMP echo request and returns the round-trip time
+// in milliseconds. Requires root / NET_RAW (the agent's systemd service runs
+// as root). IPv6 targets use ICMPv6.
+func icmpPingHost(ctx context.Context, host string, timeout time.Duration) (float64, error) {
+	addrs, err := net.DefaultResolver.LookupHost(ctx, host)
+	if err != nil {
+		return 0, fmt.Errorf("DNS解析失败: %v", err)
+	}
+	if len(addrs) == 0 {
+		return 0, fmt.Errorf("DNS解析未返回任何IP地址")
+	}
+	dst := net.ParseIP(addrs[0])
+
+	proto := tracerouteICMPProtoV4
+	network, listen := "ip4:icmp", "0.0.0.0"
+	msg := icmp.Message{Type: ipv4.ICMPTypeEcho, Body: &icmp.Echo{ID: rand.Intn(0xffff) + 1, Seq: 1, Data: []byte("elyra-ping")}}
+	if dst.To4() == nil {
+		proto = tracerouteICMPProtoV6
+		network, listen = "ip6:ipv6-icmp", "::"
+		msg = icmp.Message{Type: ipv6.ICMPTypeEchoRequest, Body: &icmp.Echo{ID: rand.Intn(0xffff) + 1, Seq: 1, Data: []byte("elyra-ping")}}
+	}
+
+	conn, err := icmp.ListenPacket(network, listen)
+	if err != nil {
+		return 0, fmt.Errorf("需要 root 或 NET_RAW 权限: %v", err)
+	}
+	defer conn.Close()
+
+	b, err := msg.Marshal(nil)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := conn.WriteTo(b, &net.IPAddr{IP: dst}); err != nil {
+		return 0, err
+	}
+	echo := msg.Body.(*icmp.Echo)
+	start := time.Now()
+	buf := make([]byte, 1500)
+	_ = conn.SetReadDeadline(time.Now().Add(timeout))
+	for {
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+		n, peer, err := conn.ReadFrom(buf)
+		if err != nil {
+			return 0, fmt.Errorf("ICMP 超时或无响应")
+		}
+		reply, err := icmp.ParseMessage(proto, buf[:n])
+		if err != nil {
+			continue
+		}
+		switch body := reply.Body.(type) {
+		case *icmp.Echo:
+			if body.ID != echo.ID || body.Seq != echo.Seq {
+				continue
+			}
+			if dst.To4() != nil {
+				if ip, ok := peer.(*net.IPAddr); !ok || !ip.IP.Equal(dst) {
+					continue
+				}
+			}
+			return float64(time.Since(start).Microseconds()) / 1000, nil
+		case *icmp.DstUnreach:
+			return 0, fmt.Errorf("目标不可达")
+		}
+	}
+}
+
+func min(a, b float64) float64 {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+func firstErr(errs ...error) string {
+	for _, err := range errs {
+		if err != nil {
+			return err.Error()
+		}
+	}
+	return "探测失败"
 }

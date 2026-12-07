@@ -208,7 +208,8 @@ type WebSocketReporter struct {
 	hostFacts         *hostFactsTracker
 	probeTasks        map[string]probeTask // 面板下发的持续探测任务
 	probeMu           sync.Mutex
-	probeTCPPool      chan struct{} // TCP 探测并发上限(ICMP 池见 probe_tasks.go)
+	probeTCPPool      chan struct{} // TCP 探测并发上限
+	probeICMPPool     chan struct{} // ICMP/both 探测独立并发上限(防队头阻塞)
 }
 
 var wsDial = func(dialer *websocket.Dialer, rawURL string, header http.Header) (*websocket.Conn, *http.Response, error) {
@@ -252,6 +253,7 @@ func NewWebSocketReporter(serverURL string, secret string) *WebSocketReporter {
 		hostFacts:      newHostFactsTracker(),
 		probeTasks:     make(map[string]probeTask),
 		probeTCPPool:   make(chan struct{}, maxConcurrentProbes),
+		probeICMPPool:  make(chan struct{}, maxConcurrentProbes),
 	}
 }
 
