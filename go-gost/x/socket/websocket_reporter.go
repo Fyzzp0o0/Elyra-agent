@@ -206,10 +206,6 @@ type WebSocketReporter struct {
 	mutationQueue     chan CommandMessage
 	workers           sync.WaitGroup
 	hostFacts         *hostFactsTracker
-	probeTasks        map[string]probeTask // 面板下发的持续探测任务
-	probeMu           sync.Mutex
-	probeTCPPool      chan struct{} // TCP 探测并发上限
-	probeICMPPool     chan struct{} // ICMP/both 探测独立并发上限(防队头阻塞)
 }
 
 var wsDial = func(dialer *websocket.Dialer, rawURL string, header http.Header) (*websocket.Conn, *http.Response, error) {
@@ -251,9 +247,6 @@ func NewWebSocketReporter(serverURL string, secret string) *WebSocketReporter {
 		readCommandSem: make(chan struct{}, maxConcurrentReadCommands),
 		mutationQueue:  make(chan CommandMessage, maxQueuedMutationCommands),
 		hostFacts:      newHostFactsTracker(),
-		probeTasks:     make(map[string]probeTask),
-		probeTCPPool:   make(chan struct{}, maxConcurrentProbes),
-		probeICMPPool:  make(chan struct{}, maxConcurrentProbes),
 	}
 }
 
@@ -261,7 +254,7 @@ func NewWebSocketReporter(serverURL string, secret string) *WebSocketReporter {
 func (w *WebSocketReporter) Start() {
 	recoverAutomaticTuningOnStart()
 	w.startTCPPingWorkers()
-	w.workers.Add(3)
+	w.workers.Add(2)
 	go func() {
 		defer w.workers.Done()
 		w.runMutationCommands()
@@ -269,10 +262,6 @@ func (w *WebSocketReporter) Start() {
 	go func() {
 		defer w.workers.Done()
 		w.run()
-	}()
-	go func() {
-		defer w.workers.Done()
-		w.runProbeLoop()
 	}()
 }
 
@@ -965,7 +954,7 @@ func isMutationCommand(commandType string) bool {
 		"addlimiters", "updatelimiters", "deletelimiters",
 		"addclimiters", "updateclimiters", "deleteclimiters",
 		"setprotocol", "upgradeagent", "rollbackagent",
-		"rotatesecret", "updateprobetasks":
+		"rotatesecret":
 		return true
 	default:
 		return false
@@ -1109,11 +1098,6 @@ func (w *WebSocketReporter) routeCommand(ctx context.Context, cmd CommandMessage
 	case "KernelApply", "KernelControl", "KernelStatus", "KernelMuxApply":
 		response.Type = cmd.Type + "Response"
 		response.Data, err = handleKernelCommand(cmd.Type, cmd.Data)
-
-	// 面板下发的持续探测任务集（拓扑画布拉线测速）
-	case "UpdateProbeTasks":
-		response.Type = "UpdateProbeTasksResponse"
-		err = w.handleUpdateProbeTasks(cmd.Data)
 
 	default:
 		err = fmt.Errorf("未知命令类型: %s", cmd.Type)
