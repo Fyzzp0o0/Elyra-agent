@@ -2,6 +2,7 @@
 
 | Agent 版本 | 面板版本 | 说明 |
 |---|---|---|
+| **agent-v5.8.0** | ≥ 5.7.0 | Secure/SecureX 完整剥离;GOST 上游协议面裁剪(仅保留面板下发子集);安装名统一 Elyra-Agent(修复删除服务器时自卸载被拒) |
 | **agent-v5.7.0** | ≥ 5.7.0 | 品牌改名:X-Elyra 协议头 + Elyra-Agent 服务名/目录(不向下兼容;旧面板无法管理新 Agent,须先升 Agent 再升面板) |
 | **agent-v5.5.0** | ≥ 5.5.0 | ElyraX 协议完全体(Noise IKpsk2/KCP FEC/流量整形),统一替代 Secure/SecureX |
 | **agent-v5.0.0** | ≥ 5.0.0 | flyx 标签全面清除后的干净基线;安装名/路径/表名 Elyra 化 |
