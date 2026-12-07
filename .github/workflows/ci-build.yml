@@ -36,4 +36,4 @@ jobs:
 
       - name: Test x module
         working-directory: go-gost/x
-        run: go test -count=1 ./internal/secure/ ./dialer/secure/ ./listener/secure/ ./socket/
+        run: go test -count=1 ./socket/

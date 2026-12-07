@@ -6,14 +6,14 @@
 
 - 与 Elyra 面板建立安全通信(WebSocket + TLS + 节点密钥认证);
 - 接收面板下发配置,执行隧道链与转发服务管理;
-- 实现 Secure / SecureX 隧道协议(TCP + UDP/KCP 双栈数据面);
+- 实现 ElyraX 隧道协议(TCP + UDP/KCP 双栈数据面);
 - 节点状态/流量/心跳上报;独立升级(Ed25519 验签)。
 
 ## 通信协议
 
 面板 ↔ Agent 使用 **Elyra-Agent Protocol v1**(详见 Elyra 面板仓库的协议文档):
 WebSocket 长连接 + 一次性引导 Token 注册 + 长期密钥 + 轮换机制。
-Agent 版本线独立:`agent-v2.x`。
+Agent 版本线独立:`agent-v*`。
 
 ## 安装
 

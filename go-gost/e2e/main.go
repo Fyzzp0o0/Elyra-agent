@@ -19,11 +19,9 @@ import (
 	_ "github.com/go-gost/x/connector/direct"
 	_ "github.com/go-gost/x/connector/http"
 	_ "github.com/go-gost/x/connector/relay"
-	_ "github.com/go-gost/x/dialer/secure"
 	_ "github.com/go-gost/x/dialer/tcp"
 	_ "github.com/go-gost/x/handler/forward/local"
 	_ "github.com/go-gost/x/handler/relay"
-	_ "github.com/go-gost/x/listener/secure"
 	_ "github.com/go-gost/x/listener/tcp"
 )
 
