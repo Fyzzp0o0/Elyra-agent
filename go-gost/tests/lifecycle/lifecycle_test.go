@@ -9,7 +9,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -70,12 +69,12 @@ func TestAgentStartupAndFailedReloadPreservePanelRules(t *testing.T) {
 			}
 		}
 	}))
-	addrs := addresses(t, 3)
-	early, baseline, apiAddr := addrs[0], addrs[1], addrs[2]
+	addrs := addresses(t, 2)
+	early, baseline := addrs[0], addrs[1]
 	panel.Start()
 	defer panel.Close()
 	writeJSON(t, filepath.Join(dir, "config.json"), map[string]any{"addr": panel.URL, "secret": "audit-secret", "http": 1, "tls": 1, "socks": 1})
-	fifo := filepath.Join(dir, "delayed.json")
+	fifo := filepath.Join(dir, "gost.json")
 	if err := syscall.Mkfifo(fifo, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +86,7 @@ func TestAgentStartupAndFailedReloadPreservePanelRules(t *testing.T) {
 	defer logfile.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	agent := exec.CommandContext(ctx, binary, "-C", fifo)
+	agent := exec.CommandContext(ctx, binary)
 	agent.Dir, agent.Stdout, agent.Stderr = dir, logfile, logfile
 	if err := agent.Start(); err != nil {
 		t.Fatal(err)
@@ -108,8 +107,7 @@ func TestAgentStartupAndFailedReloadPreservePanelRules(t *testing.T) {
 		t.Fatalf("agent exited during startup: %v", err)
 	case <-time.After(500 * time.Millisecond):
 	}
-	boot := map[string]any{"services": []any{service("71_1_0", baseline)}, "api": map[string]any{"addr": apiAddr}}
-	writeJSON(t, filepath.Join(dir, "gost.json"), boot)
+	boot := map[string]any{"services": []any{service("71_1_0", baseline)}}
 	writeFIFO(t, fifo, boot)
 	select {
 	case <-wsReady:
@@ -148,12 +146,11 @@ func TestAgentStartupAndFailedReloadPreservePanelRules(t *testing.T) {
 		t.Fatal("failed reload lost a previously acknowledged listener")
 	}
 
-	// Starting the candidate API on the old service port must not prevent
-	// rollback when a later auxiliary listener fails to initialize.
+	// A candidate service colliding with the old service port, plus a later
+	// auxiliary listener failure, must roll back without losing listeners.
 	logBefore, _ := os.ReadFile(logPath)
 	writeJSON(t, fifo, map[string]any{
-		"services": []any{service("candidate", address(t))},
-		"api":      map[string]any{"addr": baseline},
+		"services": []any{service("candidate", baseline)},
 		"metrics":  map[string]any{"addr": "127.0.0.1:not-a-port"},
 	})
 	if err := agent.Process.Signal(syscall.SIGHUP); err != nil {
@@ -163,26 +160,10 @@ func TestAgentStartupAndFailedReloadPreservePanelRules(t *testing.T) {
 		b, _ := os.ReadFile(logPath)
 		return strings.Count(string(b), "previous config restored") > strings.Count(string(logBefore), "previous config restored")
 	})
-	if !listening(early) || !listening(baseline) || !listening(apiAddr) {
+	if !listening(early) || !listening(baseline) {
 		t.Fatal("candidate auxiliary listener prevented rollback")
 	}
 
-	// An authenticated API request that never finishes its body must not hold
-	// the runtime transaction lock against WS mutations or process shutdown.
-	slow, err := net.Dial("tcp", apiAddr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer slow.Close()
-	if _, err = fmt.Fprintf(slow, "POST /config/services HTTP/1.1\r\nHost: localhost\r\nAuthorization: Basic dGVzdDp0ZXN0\r\nContent-Type: application/json\r\nContent-Length: 100000\r\n\r\n{"); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(50 * time.Millisecond)
-	panelConn := <-panelConnections
-	if err := panelConn.WriteJSON(map[string]any{"type": "DeleteService", "requestId": "slow-body-check", "data": map[string]any{"services": []string{"70_1_0"}}}); err != nil {
-		t.Fatal(err)
-	}
-	await(t, "WS mutation despite slow API upload", func() bool { return !listening(early) })
 	if err := agent.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
@@ -203,13 +184,13 @@ func TestAgentStartupAndFailedReloadPreservePanelRules(t *testing.T) {
 	// online so the panel can fix it. A config that cannot be parsed is. It
 	// gets its own deadline: sharing ctx, a slow run reached here with ctx
 	// spent, the command never started, and the check passed by accident.
-	bad := filepath.Join(dir, "invalid.json")
+	bad := filepath.Join(dir, "gost.json")
 	if err := os.WriteFile(bad, []byte(`{"services": [`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	failCtx, failCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer failCancel()
-	failed := exec.CommandContext(failCtx, binary, "-C", bad)
+	failed := exec.CommandContext(failCtx, binary)
 	failed.Dir = dir
 	output, err := failed.CombinedOutput()
 	if failCtx.Err() != nil {

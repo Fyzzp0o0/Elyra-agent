@@ -13,7 +13,6 @@ import (
 	_ "github.com/go-gost/x/dialer/tcp"
 
 	// Register handlers
-	_ "github.com/go-gost/x/handler/api"
 	_ "github.com/go-gost/x/handler/auto"
 	_ "github.com/go-gost/x/handler/forward/local"
 	_ "github.com/go-gost/x/handler/forward/remote"
