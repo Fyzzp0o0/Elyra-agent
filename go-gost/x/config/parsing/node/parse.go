@@ -32,7 +32,7 @@ func ParseNode(hop string, cfg *config.NodeConfig, log logger.Logger) (*chain.No
 
 	if cfg.Connector == nil {
 		cfg.Connector = &config.ConnectorConfig{
-			Type: "http",
+			Type: "direct",
 		}
 	}
 

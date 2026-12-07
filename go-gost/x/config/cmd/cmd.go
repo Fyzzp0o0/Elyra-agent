@@ -536,7 +536,7 @@ func buildNodeConfig(url *url.URL) (*config.NodeConfig, error) {
 	}
 
 	if c := registry.ConnectorRegistry().Get(connector); c == nil {
-		connector = "http"
+		connector = "direct"
 	}
 	if d := registry.DialerRegistry().Get(dialer); d == nil {
 		dialer = "tcp"
