@@ -2,6 +2,7 @@
 
 | Agent 版本 | 面板版本 | 说明 |
 |---|---|---|
+| **agent-v5.11.0** | ≥ 5.7.0 | 移除 netdata-topo-ping 衍生的持续探测通道(UpdateProbeTasks/probeReport),恢复纯系统信息上报 |
 | **agent-v5.10.0** | ≥ 5.7.0 | 持续探测任务通道(UpdateProbeTasks / probeReport;TCP/ICMP/both 模式 + 独立并发池),支撑面板「链路拓扑」画布 |
 | **agent-v5.8.0** | ≥ 5.7.0 | Secure/SecureX 完整剥离;GOST 上游协议面裁剪(仅保留面板下发子集);安装名统一 Elyra-Agent(修复删除服务器时自卸载被拒) |
 | **agent-v5.7.0** | ≥ 5.7.0 | 品牌改名:X-Elyra 协议头 + Elyra-Agent 服务名/目录(不向下兼容;旧面板无法管理新 Agent,须先升 Agent 再升面板) |
