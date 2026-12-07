@@ -72,6 +72,9 @@ func (w *WebSocketReporter) handleUpdateProbeTasks(data interface{}) error {
 		if t.Interval <= 0 {
 			t.Interval = int(defaultProbeInterval / time.Second)
 		}
+		if t.Interval < 1 {
+			t.Interval = 1
+		}
 		tasks[t.ID] = t
 	}
 	w.probeMu.Lock()
@@ -81,27 +84,37 @@ func (w *WebSocketReporter) handleUpdateProbeTasks(data interface{}) error {
 	return nil
 }
 
-// runProbeLoop runs every task on its interval and pushes a result batch.
+// runProbeLoop runs every task on its own interval (1s floor, default 10s)
+// and pushes a result batch. The scheduler ticks at 2s, so a 1s-interval
+// link yields the short-window, near-1s precision the panel's ring buffer
+// expects.
 func (w *WebSocketReporter) runProbeLoop() {
-	ticker := time.NewTicker(defaultProbeInterval)
+	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
+	lastRun := map[string]time.Time{}
 	for {
 		select {
 		case <-w.ctx.Done():
 			return
 		case <-ticker.C:
-			w.runProbeRound()
+			w.probeMu.Lock()
+			due := make([]probeTask, 0)
+			for id, t := range w.probeTasks {
+				interval := time.Duration(t.Interval) * time.Second
+				if time.Since(lastRun[id]) >= interval {
+					lastRun[id] = time.Now()
+					due = append(due, t)
+				}
+			}
+			w.probeMu.Unlock()
+			if len(due) > 0 {
+				w.runProbeRound(due)
+			}
 		}
 	}
 }
 
-func (w *WebSocketReporter) runProbeRound() {
-	w.probeMu.Lock()
-	tasks := make([]probeTask, 0, len(w.probeTasks))
-	for _, t := range w.probeTasks {
-		tasks = append(tasks, t)
-	}
-	w.probeMu.Unlock()
+func (w *WebSocketReporter) runProbeRound(tasks []probeTask) {
 	if len(tasks) == 0 {
 		return
 	}
