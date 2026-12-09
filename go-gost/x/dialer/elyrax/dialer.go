@@ -105,8 +105,14 @@ func (d *elyraxDialer) Dial(ctx context.Context, addr string, opts ...dialer.Dia
 }
 
 // dialRace races the TCP and UDP/KCP paths; the first successful
-// handshake wins and the loser is closed.
+// handshake wins and the loser is closed. 两条路共享同一会话 token,
+// 服务端才能把它们配对成 PairConn(否则各自等 1.5s 宽限期,每跳每
+// 连接白等 1.5 秒且切换会断流)。
 func (d *elyraxDialer) dialRace(ctx context.Context, addr string, options dialer.DialOptions) (net.Conn, error) {
+	token := make([]byte, 32)
+	if _, err := rand.Read(token); err != nil {
+		return nil, err
+	}
 	type result struct {
 		conn net.Conn
 		err  error
@@ -116,40 +122,39 @@ func (d *elyraxDialer) dialRace(ctx context.Context, addr string, options dialer
 		conn, err := dialFn()
 		ch <- result{conn, err}
 	}
-	go race(func() (net.Conn, error) { return d.dialTCP(ctx, addr, options) })
-	go race(func() (net.Conn, error) { return d.dialKCP(ctx, addr, options) })
+	go race(func() (net.Conn, error) { return d.dialTCPWithToken(ctx, addr, options, token) })
+	go race(func() (net.Conn, error) { return d.dialKCPWithToken(ctx, addr, options, token) })
 
 	var firstErr error
 	for i := 0; i < 2; i++ {
 		select {
 		case res := <-ch:
 			if res.err == nil {
-				// 首成功立即返回(不拖建连);第二路到达后作为备用链路附加
+				// 首成功立即返回(不拖建连);第二路到达后附加到同一 PairConn
+				// 作为备用链路(此前误对 *Conn 断言 PairConn,备用路被直接关闭,
+				// 导致切换从未真正生效)。
+				pair := codec.NewPairConn(res.conn.(*codec.Conn), nil)
+				pair.OnQuality = func(loss int) {
+					if loss >= 3 {
+						d.lastLoss.Store(true)
+					} else if loss == 0 {
+						d.lastLoss.Store(false)
+					}
+				}
 				if i == 0 {
 					go func() {
 						select {
 						case second := <-ch:
 							if second.err == nil {
-								if pc, ok := res.conn.(*codec.PairConn); ok {
-									pc.AddLink(second.conn.(*codec.Conn))
-									return
-								}
+								pair.AddLink(second.conn.(*codec.Conn))
+							} else if second.conn != nil {
 								second.conn.Close()
 							}
 						case <-ctx.Done():
 						}
 					}()
-					pair := codec.NewPairConn(res.conn.(*codec.Conn), nil)
-					pair.OnQuality = func(loss int) {
-						if loss >= 3 {
-							d.lastLoss.Store(true)
-						} else if loss == 0 {
-							d.lastLoss.Store(false)
-						}
-					}
-					return pair, nil
 				}
-				return res.conn, nil
+				return pair, nil
 			}
 			if firstErr == nil {
 				firstErr = res.err
@@ -165,6 +170,12 @@ func (d *elyraxDialer) dialRace(ctx context.Context, addr string, options dialer
 }
 
 func (d *elyraxDialer) dialTCP(ctx context.Context, addr string, options dialer.DialOptions) (net.Conn, error) {
+	return d.dialTCPWithToken(ctx, addr, options, nil)
+}
+
+// dialTCPWithToken dials TCP and finishes the handshake with the given
+// token(nil = 每次新建,用于纯 TCP 场景与池补建)。
+func (d *elyraxDialer) dialTCPWithToken(ctx context.Context, addr string, options dialer.DialOptions, token []byte) (net.Conn, error) {
 	var raw net.Conn
 	var err error
 	if options.Dialer != nil {
@@ -176,12 +187,16 @@ func (d *elyraxDialer) dialTCP(ctx context.Context, addr string, options dialer.
 	if err != nil {
 		return nil, fmt.Errorf("elyrax: dial: %w", err)
 	}
-	return d.finishHandshake(raw)
+	return d.finishHandshake(raw, token)
 }
 
 func (d *elyraxDialer) dialKCP(ctx context.Context, addr string, options dialer.DialOptions) (net.Conn, error) {
+	return d.dialKCPWithToken(ctx, addr, options, nil)
+}
+
+func (d *elyraxDialer) dialKCPWithToken(_ context.Context, addr string, _ dialer.DialOptions, token []byte) (net.Conn, error) {
 	fecOn := d.fec == "on" || (d.fec == "adaptive" && d.lastLoss.Load())
-	return d.dialKCPWithFEC(addr, fecOn)
+	return d.dialKCPWithFEC(addr, fecOn, token)
 }
 
 // fecEnabledForDial exposes the FEC decision (测试用)。
@@ -189,12 +204,12 @@ func (d *elyraxDialer) fecEnabledForDial() bool {
 	return d.fec == "on" || (d.fec == "adaptive" && d.lastLoss.Load())
 }
 
-func (d *elyraxDialer) dialKCPWithFEC(addr string, fec bool) (net.Conn, error) {
+func (d *elyraxDialer) dialKCPWithFEC(addr string, fec bool, token []byte) (net.Conn, error) {
 	sess, err := codec.DialKCP(addr, d.secret, fec)
 	if err != nil {
 		return nil, err
 	}
-	conn, err := d.finishHandshake(sess)
+	conn, err := d.finishHandshake(sess, token)
 	if err != nil {
 		sess.Close()
 		return nil, err
@@ -202,11 +217,13 @@ func (d *elyraxDialer) dialKCPWithFEC(addr string, fec bool) (net.Conn, error) {
 	return conn, nil
 }
 
-func (d *elyraxDialer) finishHandshake(raw net.Conn) (net.Conn, error) {
-	token := make([]byte, 32)
-	if _, err := rand.Read(token); err != nil {
-		raw.Close()
-		return nil, err
+func (d *elyraxDialer) finishHandshake(raw net.Conn, token []byte) (net.Conn, error) {
+	if token == nil {
+		token = make([]byte, 32)
+		if _, err := rand.Read(token); err != nil {
+			raw.Close()
+			return nil, err
+		}
 	}
 	conn, err := codec.DialElyraX(raw, d.secret, d.route, codecBuildPayload(d.route, token))
 	if err != nil {

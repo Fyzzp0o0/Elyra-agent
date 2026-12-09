@@ -81,8 +81,9 @@ func (l *elyraxListener) Init(md mdata.Metadata) (err error) {
 	l.ln = ln
 	go l.acceptLoop()
 	if l.useKCP {
-		// UDP/KCP 同端口双栈(竞速拨号的接收侧)
-		pc, err := net.ListenPacket("udp", l.options.Addr)
+		// UDP/KCP 同端口双栈(竞速拨号的接收侧):绑定 TCP 监听实际端口,
+		// 保证与 ln.Addr() 端口号一致(:0 测试下 UDP 不会漂到别的端口)
+		pc, err := net.ListenPacket("udp", l.ln.Addr().String())
 		if err == nil {
 			srv, serr := codec.ServeKCP(pc, secret, l.fec)
 			if serr != nil {

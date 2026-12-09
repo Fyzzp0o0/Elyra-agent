@@ -65,6 +65,20 @@ func NewPairConn(a, b *Conn) *PairConn {
 	return p
 }
 
+// Links returns the number of attached transport links.
+func (p *PairConn) Links() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	n := 0
+	if p.a != nil {
+		n++
+	}
+	if p.b != nil && p.b != p.a {
+		n++
+	}
+	return n
+}
+
 // AddLink attaches the standby transport after establishment.
 func (p *PairConn) AddLink(c *Conn) {
 	p.mu.Lock()
