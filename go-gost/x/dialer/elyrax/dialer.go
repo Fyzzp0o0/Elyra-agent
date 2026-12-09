@@ -98,6 +98,13 @@ func (d *elyraxDialer) Init(md mdata.Metadata) (err error) {
 		d.poolOn = false
 	}
 	d.pools = make(map[string]*hopPool)
+	// 预热:面板随元数据下发下一跳地址,配置到达即开始补建,
+	// 用户首连接无需承担冷启动(池暖机延后到配置时刻)。
+	if d.poolOn {
+		if warm := strings.TrimSpace(mdutil.GetString(md, "elyrax.pool.addr")); warm != "" {
+			d.ensureRefill(d.poolFor(warm))
+		}
+	}
 	return nil
 }
 

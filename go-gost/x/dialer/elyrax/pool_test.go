@@ -356,3 +356,54 @@ func TestDialerPoolPromptRefill(t *testing.T) {
 	}
 	t.Fatalf("pool not refilled promptly: len=%d", poolLenTest(d, addr))
 }
+
+// TestDialerPoolPrewarmOnInit:面板随元数据下发下一跳地址时,配置
+// 到达即预建,无需等首条用户连接(消除冷启动)。
+func TestDialerPoolPrewarmOnInit(t *testing.T) {
+	secretHex := newTestSecret()
+	ln := elyraxListener.NewListener(listener.AddrOption("127.0.0.1:0"))
+	if err := ln.Init(xmetadata.NewMetadata(map[string]any{
+		"elyrax.secret": secretHex,
+		"elyrax.route":  "rule-prewarm",
+	})); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				buf := make([]byte, 32*1024)
+				for {
+					if _, err := c.Read(buf); err != nil {
+						c.Close()
+						return
+					}
+				}
+			}()
+		}
+	}()
+
+	d := NewDialer().(*elyraxDialer)
+	if err := d.Init(xmetadata.NewMetadata(map[string]any{
+		"elyrax.secret":    secretHex,
+		"elyrax.route":     "rule-prewarm",
+		"elyrax.pool":      "on",
+		"elyrax.pool.size": 2,
+		"elyrax.pool.addr": ln.Addr().String(),
+	})); err != nil {
+		t.Fatal(err)
+	}
+	// 不拨号,池必须在配置时刻自行预建
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if poolLenTest(d, ln.Addr().String()) >= 2 {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("pool not prewarmed on init: len=%d", poolLenTest(d, ln.Addr().String()))
+}
