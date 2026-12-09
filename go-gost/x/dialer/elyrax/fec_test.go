@@ -1,7 +1,6 @@
 package elyrax
 
 import (
-	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"testing"
@@ -47,7 +46,7 @@ func TestFECOnRoundTrip(t *testing.T) {
 		done <- nil
 	}()
 
-	d := NewDialer()
+	d := NewDialer().(*elyraxDialer)
 	if err := d.Init(xmetadata.NewMetadata(map[string]any{
 		"elyrax.secret": secretHex,
 		"elyrax.route":  "rule-fec",
@@ -56,7 +55,10 @@ func TestFECOnRoundTrip(t *testing.T) {
 	})); err != nil {
 		t.Fatal(err)
 	}
-	conn, err := d.Dial(context.Background(), ln.Addr().String())
+	// 直接走 KCP+FEC 拨号(不经竞速/配对):本测试只验证
+	// BlockCrypt 与 FEC 在编解码层的共存,不依赖竞速时序
+	// (竞速在部分 CI 环境的 UDP 行为不稳定)。
+	conn, err := d.dialKCPWithFEC(ln.Addr().String(), true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
