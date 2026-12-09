@@ -2,6 +2,7 @@
 
 | Agent 版本 | 面板版本 | 说明 |
 |---|---|---|
+| **agent-v5.12.2** | ≥ 5.7.0 | 修复竞速双路配对三项缺陷(共享 token 立即配对,不再每跳白等 1.5s;备用路真正附加,切换生效;UDP 绑定同端口)——adaptive 隧道网页打开慢根因 |
 | **agent-v5.12.1** | ≥ 5.7.0 | 修复:转发节点缺省连接器 http→tcp(直连透传),解决分配中转下发失败 unregistered connector: http |
 | **agent-v5.12.0** | ≥ 5.12.15 | 隧道预建连接池(面板下发 elyrax.pool,仅 tcp/无整形生效;取用验活/池空回退/空闲回收);修复纯 TCP 隧道每跳 1.5s 配对宽限空等 |
 | **agent-v5.11.0** | ≥ 5.7.0 | 移除 netdata-topo-ping 衍生的持续探测通道(UpdateProbeTasks/probeReport),恢复纯系统信息上报 |
