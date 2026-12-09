@@ -32,6 +32,7 @@ type hopPool struct {
 	ch       chan net.Conn
 	size     int
 	lastUsed atomic.Int64 // UnixNano
+	wake     chan struct{}
 	filling  atomic.Bool
 }
 
@@ -51,6 +52,7 @@ func (d *elyraxDialer) poolFor(addr string) *hopPool {
 		addr: addr,
 		ch:   make(chan net.Conn, d.poolSize),
 		size: d.poolSize,
+		wake: make(chan struct{}, 1),
 	}
 	p.lastUsed.Store(time.Now().UnixNano())
 	d.pools[key] = p
@@ -106,9 +108,15 @@ func (d *elyraxDialer) dialWithPool(ctx context.Context, addr string, options di
 }
 
 // ensureRefill tops the pool back up to size in the background.
+// 每次取用/失效后立即唤醒补建(此前补建循环只在第一轮补一次,
+// 之后整分钟睡眠,期间池被取空也无法回填)。
 func (d *elyraxDialer) ensureRefill(p *hopPool) {
 	if p.filling.CompareAndSwap(false, true) {
 		go d.refillLoop(p)
+	}
+	select {
+	case p.wake <- struct{}{}:
+	default:
 	}
 }
 
@@ -137,10 +145,7 @@ func (d *elyraxDialer) refillLoop(p *hopPool) {
 		}
 	}
 
-	for {
-		fill()
-		time.Sleep(poolHealthTick)
-
+	health := func() bool {
 		// 空闲超时:整池关闭并退出(配置被替换后自然回收)
 		if time.Since(time.Unix(0, p.lastUsed.Load())) > poolIdleTimeout {
 			for {
@@ -148,7 +153,7 @@ func (d *elyraxDialer) refillLoop(p *hopPool) {
 				case c := <-p.ch:
 					c.Close()
 				default:
-					return
+					return false
 				}
 			}
 		}
@@ -173,6 +178,21 @@ func (d *elyraxDialer) refillLoop(p *hopPool) {
 			case p.ch <- c:
 			default:
 				c.Close()
+			}
+		}
+		return true
+	}
+
+	tick := time.NewTicker(poolHealthTick)
+	defer tick.Stop()
+	for {
+		fill()
+		select {
+		case <-p.wake:
+			// 取用/失效唤醒:立即回填
+		case <-tick.C:
+			if !health() {
+				return
 			}
 		}
 	}

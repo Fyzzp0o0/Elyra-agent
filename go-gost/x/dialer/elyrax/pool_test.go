@@ -329,3 +329,30 @@ drained:
 		c.Close()
 	}
 }
+
+// TestDialerPoolPromptRefill:取用消耗后,池必须在秒级内回填,
+// 不得等待分钟级健康周期(回归:补建循环曾在首轮后整分钟睡眠)。
+func TestDialerPoolPromptRefill(t *testing.T) {
+	_, d, addr, _ := newPoolHarness(t, 2)
+	if _, err := d.Dial(context.Background(), addr); err != nil {
+		t.Fatal(err)
+	}
+	waitPoolLen(t, d, addr, 2)
+
+	// 取走两条(池空),随后必须自动回填
+	for i := 0; i < 2; i++ {
+		c, err := d.Dial(context.Background(), addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Close()
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if poolLenTest(d, addr) >= 2 {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("pool not refilled promptly: len=%d", poolLenTest(d, addr))
+}
