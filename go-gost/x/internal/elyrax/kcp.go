@@ -88,20 +88,40 @@ func ConfigureKCPSession(sess *kcp.UDPSession) {
 
 // KCPServer demuxes per-peer KCP sessions from a shared UDP socket.
 type KCPServer struct {
-	ln *kcp.Listener
+	pc     net.PacketConn
+	secret []byte
+	fec    bool
+	ln     *kcp.Listener
 }
 
 func ServeKCP(conn net.PacketConn, secret []byte, fec bool) (*KCPServer, error) {
-	block, err := NewKCPBlockCrypt(secret)
-	if err != nil {
+	s := &KCPServer{pc: conn, secret: secret, fec: fec}
+	if err := s.restart(); err != nil {
 		return nil, err
 	}
-	ds, ps := kcpShards(fec)
-	ln, err := kcp.ServeConn(block, ds, ps, conn)
+	return s, nil
+}
+
+// restart (re)builds the kcp-go listener on the existing socket.
+// kcp-go 的 AcceptKCP 一旦遇到 socket 读错误会永久返回该错误
+// (错误通道关闭不再重开);重建 listener 是唯一自愈方式。
+func (s *KCPServer) restart() error {
+	block, err := NewKCPBlockCrypt(s.secret)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return &KCPServer{ln: ln}, nil
+	ds, ps := kcpShards(s.fec)
+	ln, err := kcp.ServeConn(block, ds, ps, s.pc)
+	if err != nil {
+		return err
+	}
+	s.ln = ln
+	return nil
+}
+
+// Restart rebuilds the internal listener after a socket read error.
+func (s *KCPServer) Restart() bool {
+	return s.restart() == nil
 }
 
 func (s *KCPServer) Accept() (*kcp.UDPSession, error) {
