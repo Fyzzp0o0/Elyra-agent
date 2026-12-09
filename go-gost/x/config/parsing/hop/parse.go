@@ -87,7 +87,9 @@ func ParseHop(cfg *config.HopConfig, log logger.Logger) (hop.Hop, error) {
 			v.Connector = &config.ConnectorConfig{}
 		}
 		if strings.TrimSpace(v.Connector.Type) == "" {
-			v.Connector.Type = "http"
+			// 面板下发的转发节点都是普通 TCP/UDP 目标,无需任何握手;
+			// 上游默认 "http" 是 CONNECT 语义且该连接器已在裁剪中移除。
+			v.Connector.Type = "tcp"
 		}
 
 		if v.Dialer == nil {
