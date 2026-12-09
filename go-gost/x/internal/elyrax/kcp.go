@@ -4,6 +4,7 @@ import (
 	"crypto/cipher"
 	"fmt"
 	"net"
+	"os"
 	"time"
 
 	"github.com/xtaci/kcp-go/v5"
@@ -102,6 +103,20 @@ func ServeKCP(conn net.PacketConn, secret []byte, fec bool) (*KCPServer, error) 
 	return s, nil
 }
 
+// loggingPacketConn 记录底层 socket 读错误(定位 kcp-go 读循环
+// 静默死亡的诊断用)。
+type loggingPacketConn struct {
+	net.PacketConn
+}
+
+func (c loggingPacketConn) ReadFrom(p []byte) (n int, addr net.Addr, err error) {
+	n, addr, err = c.PacketConn.ReadFrom(p)
+	if err != nil {
+		appendKCPDiag("udp read error: " + err.Error())
+	}
+	return
+}
+
 // restart (re)builds the kcp-go listener on the existing socket.
 // kcp-go 的 AcceptKCP 一旦遇到 socket 读错误会永久返回该错误
 // (错误通道关闭不再重开);重建 listener 是唯一自愈方式。
@@ -111,7 +126,7 @@ func (s *KCPServer) restart() error {
 		return err
 	}
 	ds, ps := kcpShards(s.fec)
-	ln, err := kcp.ServeConn(block, ds, ps, s.pc)
+	ln, err := kcp.ServeConn(block, ds, ps, loggingPacketConn{s.pc})
 	if err != nil {
 		return err
 	}
@@ -122,6 +137,16 @@ func (s *KCPServer) restart() error {
 // Restart rebuilds the internal listener after a socket read error.
 func (s *KCPServer) Restart() bool {
 	return s.restart() == nil
+}
+
+// appendKCPDiag 追加诊断日志(量极小:仅错误)。
+func appendKCPDiag(msg string) {
+	f, err := os.OpenFile("/tmp/elyra-kcp-errors.log", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	_, _ = f.WriteString(time.Now().Format("2006-01-02 15:04:05") + " " + msg + "\n")
 }
 
 func (s *KCPServer) Accept() (*kcp.UDPSession, error) {

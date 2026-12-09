@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -36,6 +37,7 @@ func NewListener(opts ...listener.Option) listener.Listener {
 }
 
 type elyraxListener struct {
+	udpConn   net.PacketConn // KCP socket 直引用(Close 双保险释放)
 	secret    []byte
 	route     string
 	useKCP    bool
@@ -73,6 +75,7 @@ func (l *elyraxListener) Init(md mdata.Metadata) (err error) {
 	l.accCh = make(chan net.Conn, 16)
 	l.done = make(chan struct{})
 	l.pending = make(map[string]*codec.Conn)
+	l.udpConn = nil
 	base := &net.ListenConfig{}
 	ln, err := base.Listen(contextBackground(), "tcp", l.options.Addr)
 	if err != nil {
@@ -96,23 +99,36 @@ func (l *elyraxListener) Init(md mdata.Metadata) (err error) {
 // listener recreation never leaves the listener without a KCP side.
 func (l *elyraxListener) serveKCPWithRetry(secret []byte) {
 	addr := l.ln.Addr().String()
-	for attempt := 0; attempt < 10; attempt++ {
+	appendDiagLog("serveKCPWithRetry start addr=" + addr)
+	delay := 300 * time.Millisecond
+	for attempt := 0; ; attempt++ {
 		select {
 		case <-l.done:
+			appendDiagLog("serveKCPWithRetry abort: listener closed")
 			return
 		default:
 		}
 		pc, err := net.ListenPacket("udp", addr)
-		if err == nil {
-			srv, serr := codec.ServeKCP(pc, secret, l.fec)
-			if serr == nil {
-				l.kcpSrv = srv
-				go l.kcpAcceptLoop()
-				return
+		if err != nil {
+			appendDiagLog("serveKCPWithRetry attempt " + fmt.Sprint(attempt) + " bind err: " + err.Error())
+			time.Sleep(delay)
+			if delay < 15*time.Second {
+				delay = delay * 2
 			}
-			pc.Close()
+			continue
 		}
-		time.Sleep(500 * time.Millisecond)
+		srv, serr := codec.ServeKCP(pc, secret, l.fec)
+		if serr != nil {
+			appendDiagLog("serveKCPWithRetry attempt " + fmt.Sprint(attempt) + " serve err: " + serr.Error())
+			pc.Close()
+			time.Sleep(delay)
+			continue
+		}
+		l.udpConn = pc
+		l.kcpSrv = srv
+		appendDiagLog("serveKCPWithRetry OK attempt=" + fmt.Sprint(attempt))
+		go l.kcpAcceptLoop()
+		return
 	}
 }
 
@@ -140,6 +156,12 @@ func (l *elyraxListener) Close() error {
 		close(l.done)
 		if l.ln != nil {
 			l.ln.Close()
+		}
+		// 直接释放 UDP socket:仅靠 kcp-go listener 的 Close 存在
+		// 释放不彻底的场景(现场实证:端口残留导致重建后 KCP
+		// 永久缺失),双保险。
+		if l.udpConn != nil {
+			l.udpConn.Close()
 		}
 		if l.kcpSrv != nil {
 			l.kcpSrv.Close()
@@ -178,6 +200,7 @@ func (l *elyraxListener) kcpAcceptLoop() {
 			time.Sleep(time.Second)
 			continue
 		}
+		appendDiagLog("kcp session accepted from " + sess.RemoteAddr().String())
 		go l.handshakeAndDeliver(sess)
 	}
 }
@@ -185,6 +208,7 @@ func (l *elyraxListener) kcpAcceptLoop() {
 func (l *elyraxListener) handshakeAndDeliver(raw net.Conn) {
 	conn, err := codec.NewConn(raw, l.secret, l.route, nil)
 	if err != nil {
+		appendDiagLog("handshake rejected (" + raw.LocalAddr().Network() + "): " + err.Error())
 		if l.logger != nil {
 			l.logger.Debugf("elyrax: handshake rejected: %v", err)
 		}
@@ -240,3 +264,13 @@ type emptyAddr struct{}
 
 func (emptyAddr) Network() string { return "tcp" }
 func (emptyAddr) String() string  { return ":0" }
+
+// appendDiagLog 追加诊断日志(生产定位用,量极小:仅错误与会话事件)。
+func appendDiagLog(msg string) {
+	f, err := os.OpenFile("/tmp/elyra-kcp-errors.log", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	_, _ = f.WriteString(time.Now().Format("2006-01-02 15:04:05") + " " + msg + "\n")
+}
