@@ -163,13 +163,24 @@ func (p *PairConn) SetWriteDeadline(t time.Time) error {
 }
 
 // readLoop feeds decrypted payloads into the shared queue.
+// 主路读失败 → 整个 Pair 失效关闭;备用路读失败 → 静默摘除该路,
+// 不影响主路流(修复:备用 KCP 异常曾连带关闭活跃 TCP 流)。
 func (p *PairConn) readLoop(c *Conn) {
 	for {
 		buf := make([]byte, 32*1024)
 		n, err := c.Read(buf)
 		if err != nil {
-			p.readErr = err
-			p.Close()
+			p.mu.Lock()
+			if c == p.active {
+				p.mu.Unlock()
+				p.readErr = err
+				p.Close()
+				return
+			}
+			if p.b == c {
+				p.b = nil
+			}
+			p.mu.Unlock()
 			return
 		}
 		p.lastRx.Store(time.Now().UnixNano())
