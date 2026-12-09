@@ -57,6 +57,28 @@ func (d *elyraxDialer) poolFor(addr string) *hopPool {
 	return p
 }
 
+// buildPoolConn dials one pooled connection: adaptive 隧道预建双路
+// Pair(竞速返回 PairConn,备用路后台附加);tcp 隧道预建单路。
+func (d *elyraxDialer) buildPoolConn(ctx context.Context, addr string) (net.Conn, error) {
+	if d.useKCP {
+		return d.dialRace(ctx, addr, dialer.DialOptions{})
+	}
+	return d.dialTCP(ctx, addr, dialer.DialOptions{})
+}
+
+// validatePooled checks liveness of a pooled conn before checkout:
+// 单路用探测往返;双路 Pair 用 lastRx 活性(监控每秒探测刷新)。
+func validatePooled(c net.Conn) bool {
+	switch v := c.(type) {
+	case *codec.Conn:
+		return v.Ping(poolPingTimeout) == nil
+	case *codec.PairConn:
+		return v.Healthy(3 * time.Second)
+	default:
+		return false
+	}
+}
+
 // dialWithPool services one user connection through the exclusive pool.
 func (d *elyraxDialer) dialWithPool(ctx context.Context, addr string, options dialer.DialOptions) (net.Conn, error) {
 	p := d.poolFor(addr)
@@ -66,7 +88,7 @@ func (d *elyraxDialer) dialWithPool(ctx context.Context, addr string, options di
 	for {
 		select {
 		case c := <-p.ch:
-			if ec, ok := c.(*codec.Conn); ok && ec.Ping(poolPingTimeout) == nil {
+			if validatePooled(c) {
 				d.ensureRefill(p)
 				return c, nil
 			}
@@ -74,7 +96,7 @@ func (d *elyraxDialer) dialWithPool(ctx context.Context, addr string, options di
 			d.ensureRefill(p)
 			// 失效连接丢弃,继续取下一候选;取不到则回退新鲜拨号
 		default:
-			conn, err := d.dialTCP(ctx, addr, options)
+			conn, err := d.buildPoolConn(ctx, addr)
 			if err == nil {
 				d.ensureRefill(p)
 			}
@@ -98,10 +120,13 @@ func (d *elyraxDialer) refillLoop(p *hopPool) {
 
 	fill := func() {
 		for len(p.ch) < p.size {
-			conn, err := d.dialTCP(context.Background(), p.addr, dialer.DialOptions{})
+			conn, err := d.buildPoolConn(context.Background(), p.addr)
 			if err != nil {
 				time.Sleep(poolRefillWait)
 				continue
+			}
+			if pair, ok := conn.(*codec.PairConn); ok {
+				pair.Touch() // 建池完成标记活性
 			}
 			select {
 			case p.ch <- conn:
@@ -133,7 +158,7 @@ func (d *elyraxDialer) refillLoop(p *hopPool) {
 		for {
 			select {
 			case c := <-p.ch:
-				if ec, ok := c.(*codec.Conn); ok && ec.Ping(poolPingTimeout) == nil {
+				if validatePooled(c) {
 					alive = append(alive, c)
 				} else {
 					c.Close()

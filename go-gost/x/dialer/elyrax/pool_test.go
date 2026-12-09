@@ -58,7 +58,7 @@ func TestDialerPoolMetadata(t *testing.T) {
 		{"开池默认大小", map[string]any{"elyrax.secret": secretHex, "elyrax.route": "r", "elyrax.pool": "on"}, true, 4},
 		{"开池指定大小", map[string]any{"elyrax.secret": secretHex, "elyrax.route": "r", "elyrax.pool": "on", "elyrax.pool.size": 8}, true, 8},
 		{"大小钳制", map[string]any{"elyrax.secret": secretHex, "elyrax.route": "r", "elyrax.pool": "on", "elyrax.pool.size": 64}, true, 16},
-		{"kcp 忽略池", map[string]any{"elyrax.secret": secretHex, "elyrax.route": "r", "elyrax.pool": "on", "kcp": true}, false, 4},
+		{"adaptive 允许池(双路预建)", map[string]any{"elyrax.secret": secretHex, "elyrax.route": "r", "elyrax.pool": "on", "kcp": true}, true, 4},
 		{"整形忽略池", map[string]any{"elyrax.secret": secretHex, "elyrax.route": "r", "elyrax.pool": "on", "elyrax.shape": true}, false, 4},
 	}
 	for _, tc := range cases {
@@ -217,4 +217,115 @@ func TestDialerPoolIdleReap(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatalf("idle pool not drained: len=%d", poolLenTest(d, addr))
+}
+
+// TestDialerPoolAdaptivePair: adaptive 隧道开池后,池内预建的是双路
+// PairConn(同 token 配对),取用验活、失效回退、突发回退全部成立。
+func TestDialerPoolAdaptivePair(t *testing.T) {
+	secretHex := newTestSecret()
+	ln := elyraxListener.NewListener(listener.AddrOption("127.0.0.1:0"))
+	if err := ln.Init(xmetadata.NewMetadata(map[string]any{
+		"elyrax.secret": secretHex,
+		"elyrax.route":  "rule-adaptpool",
+		"kcp":           true,
+	})); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				buf := make([]byte, 32*1024)
+				for {
+					if _, err := c.Read(buf); err != nil {
+						c.Close()
+						return
+					}
+				}
+			}()
+		}
+	}()
+
+	d := NewDialer().(*elyraxDialer)
+	if err := d.Init(xmetadata.NewMetadata(map[string]any{
+		"elyrax.secret":    secretHex,
+		"elyrax.route":     "rule-adaptpool",
+		"kcp":              true,
+		"elyrax.pool":      "on",
+		"elyrax.pool.size": 2,
+	})); err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+
+	// 首拨触发补建
+	c1, err := d.Dial(context.Background(), addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c1.Close()
+	waitPoolLen(t, d, addr, 2)
+
+	// 池内必须是双路 Pair
+	p := poolForTest(d, addr)
+	for i := 0; i < 2; i++ {
+		c := <-p.ch
+		pair, ok := c.(*codec.PairConn)
+		if !ok {
+			t.Fatalf("pooled conn %d type = %T, want PairConn", i, c)
+		}
+		// 等备用路附加
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) && pair.Links() < 2 {
+			time.Sleep(20 * time.Millisecond)
+		}
+		if got := pair.Links(); got != 2 {
+			t.Fatalf("pooled pair links = %d, want 2", got)
+		}
+		p.ch <- c
+	}
+
+	// 取用:验活通过且可用(写回显)
+	c2, err := d.Dial(context.Background(), addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair2, ok := c2.(*codec.PairConn)
+	if !ok {
+		t.Fatalf("checkout type = %T", c2)
+	}
+	if !pair2.Healthy(3 * time.Second) {
+		t.Fatal("checkout pair not healthy")
+	}
+	defer c2.Close()
+
+	// 池连接全部关闭(模拟死亡)→ 下次 Dial 回退新鲜竞速且成功
+	for {
+		select {
+		case c := <-p.ch:
+			c.Close()
+		default:
+			goto drained
+		}
+	}
+drained:
+	time.Sleep(100 * time.Millisecond)
+	c3, err := d.Dial(context.Background(), addr)
+	if err != nil {
+		t.Fatalf("fallback dial: %v", err)
+	}
+	c3.Close()
+
+	// 突发回退:容量 2,突发 5 条全部成功
+	for i := 0; i < 5; i++ {
+		c, err := d.Dial(context.Background(), addr)
+		if err != nil {
+			t.Fatalf("burst %d: %v", i, err)
+		}
+		c.Close()
+	}
 }

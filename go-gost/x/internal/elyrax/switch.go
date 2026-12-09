@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -37,6 +38,10 @@ type PairConn struct {
 	readCh  chan []byte
 	readErr error
 	pending []byte
+
+	// lastRx 记录最近一次收到任意有效帧的时间(UnixNano),
+	// 供池取用前的活性判断(监控探测每秒都会刷新)。
+	lastRx atomic.Int64
 }
 
 type linkQuality struct {
@@ -167,6 +172,7 @@ func (p *PairConn) readLoop(c *Conn) {
 			p.Close()
 			return
 		}
+		p.lastRx.Store(time.Now().UnixNano())
 		if n == 0 {
 			continue
 		}
@@ -176,6 +182,28 @@ func (p *PairConn) readLoop(c *Conn) {
 			return
 		}
 	}
+}
+
+// Touch marks the pair as freshly alive (建池完成时调用,避免新连接
+// 尚未收到首个探测应答前被误判失效)。
+func (p *PairConn) Touch() {
+	p.lastRx.Store(time.Now().UnixNano())
+}
+
+// Healthy reports liveness: a valid frame arrived within timeout.
+// 空闲池连接的监控每秒双向探测,lastRx 会持续刷新;对端死亡后
+// readLoop 报错并关闭(quit),lastRx 停更 → 判为失效。
+func (p *PairConn) Healthy(timeout time.Duration) bool {
+	select {
+	case <-p.quit:
+		return false
+	default:
+	}
+	last := p.lastRx.Load()
+	if last == 0 {
+		return false
+	}
+	return time.Since(time.Unix(0, last)) < timeout
 }
 
 // monitor probes both links and switches the active one when the active

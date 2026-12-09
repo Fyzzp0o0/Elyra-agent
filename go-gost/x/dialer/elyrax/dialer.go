@@ -81,7 +81,8 @@ func (d *elyraxDialer) Init(md mdata.Metadata) (err error) {
 	if d.poolSize > poolMaxSize {
 		d.poolSize = poolMaxSize
 	}
-	if d.useKCP || d.shape {
+	// 池支持 tcp 与 adaptive(双路 Pair 预建);仅整形排除。
+	if d.shape {
 		d.poolOn = false
 	}
 	d.pools = make(map[string]*hopPool)
@@ -95,11 +96,13 @@ func (d *elyraxDialer) Dial(ctx context.Context, addr string, opts ...dialer.Dia
 	for _, opt := range opts {
 		opt(&options)
 	}
-	if d.useKCP {
-		return d.dialRace(ctx, addr, options)
-	}
+	// 池优先:adaptive 隧道开池时走双路 Pair 池(取空回退新鲜竞速);
+	// 未开池时 adaptive 走竞速、tcp 走单路。
 	if d.poolOn {
 		return d.dialWithPool(ctx, addr, options)
+	}
+	if d.useKCP {
+		return d.dialRace(ctx, addr, options)
 	}
 	return d.dialTCP(ctx, addr, options)
 }
