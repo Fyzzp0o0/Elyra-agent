@@ -15,13 +15,16 @@ import (
 // 池空时回退新鲜拨号并触发补建。池仅在纯 tcp 且无整形时启用。
 
 const (
-	poolDefaultSize  = 4
-	poolMaxSize      = 16
-	poolPingTimeout  = 2 * time.Second
-	poolRefillWait   = 2 * time.Second
-	poolHealthTick   = time.Minute
-	poolIdleTimeout  = 10 * time.Minute
-	poolCheckoutFail = "elyrax: pooled conn dead, fallback to fresh dial"
+	poolDefaultSize = 4
+	poolMaxSize     = 16
+	poolPingTimeout = 2 * time.Second
+	poolRefillWait  = 2 * time.Second
+)
+
+// 周期与空闲回收阈值(变量便于测试缩短)。
+var (
+	poolHealthTick  = time.Minute
+	poolIdleTimeout = 10 * time.Minute
 )
 
 type hopPool struct {

@@ -195,3 +195,26 @@ func TestDialerPoolBurstFallback(t *testing.T) {
 		conn.Close()
 	}
 }
+
+// TestDialerPoolIdleReap verifies abandoned pools drain themselves after
+// the idle timeout (config replaced / dialer dropped).
+func TestDialerPoolIdleReap(t *testing.T) {
+	oldTick, oldIdle := poolHealthTick, poolIdleTimeout
+	poolHealthTick, poolIdleTimeout = 100*time.Millisecond, 500*time.Millisecond
+	defer func() { poolHealthTick, poolIdleTimeout = oldTick, oldIdle }()
+
+	_, d, addr, _ := newPoolHarness(t, 1)
+	if _, err := d.Dial(context.Background(), addr); err != nil {
+		t.Fatal(err)
+	}
+	waitPoolLen(t, d, addr, 1)
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if poolLenTest(d, addr) == 0 {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("idle pool not drained: len=%d", poolLenTest(d, addr))
+}

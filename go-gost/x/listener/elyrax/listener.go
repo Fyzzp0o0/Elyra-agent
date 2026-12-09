@@ -169,7 +169,13 @@ func (l *elyraxListener) handshakeAndDeliver(raw net.Conn) {
 
 // pairAndDeliver pairs the TCP and KCP conns of one dialer (same session
 // token) into a PairConn; a lone conn is delivered after a short grace.
+// 纯 TCP 隧道没有可配对的第二路,等待宽限期只会让每条新连接多等
+// 1.5 秒——立即交付。
 func (l *elyraxListener) pairAndDeliver(conn *codec.Conn) {
+	if !l.useKCP {
+		l.deliver(conn)
+		return
+	}
 	key := string(conn.Token)
 	l.pendingMu.Lock()
 	other, ok := l.pending[key]
