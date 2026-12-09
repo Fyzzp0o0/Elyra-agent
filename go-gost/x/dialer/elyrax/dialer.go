@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/go-gost/core/dialer"
@@ -43,6 +44,10 @@ type elyraxDialer struct {
 	fec      string // "on" | "off" | "adaptive"
 	shape    bool   // 轻档特征弱化(包长填充 + 恒速整形)
 	lastLoss atomic.Bool
+	poolOn   bool
+	poolSize int
+	poolsMu  sync.Mutex
+	pools    map[string]*hopPool
 	logger   logger.Logger
 	options  dialer.Options
 }
@@ -67,6 +72,19 @@ func (d *elyraxDialer) Init(md mdata.Metadata) (err error) {
 		return errors.New("elyrax: secret must be 32 bytes")
 	}
 	d.secret = secret
+	// 预建连接池参数(仅纯 tcp 且无整形时生效)
+	d.poolOn = strings.TrimSpace(mdutil.GetString(md, "elyrax.pool")) == "on"
+	d.poolSize = mdutil.GetInt(md, "elyrax.pool.size")
+	if d.poolSize < 1 {
+		d.poolSize = poolDefaultSize
+	}
+	if d.poolSize > poolMaxSize {
+		d.poolSize = poolMaxSize
+	}
+	if d.useKCP || d.shape {
+		d.poolOn = false
+	}
+	d.pools = make(map[string]*hopPool)
 	return nil
 }
 
@@ -79,6 +97,9 @@ func (d *elyraxDialer) Dial(ctx context.Context, addr string, opts ...dialer.Dia
 	}
 	if d.useKCP {
 		return d.dialRace(ctx, addr, options)
+	}
+	if d.poolOn {
+		return d.dialWithPool(ctx, addr, options)
 	}
 	return d.dialTCP(ctx, addr, options)
 }

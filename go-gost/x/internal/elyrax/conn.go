@@ -244,14 +244,38 @@ func (c *Conn) writeFrame(typ byte, p []byte) error {
 	return c.writeAll(c.sess.Seal(frame))
 }
 
-// sendProbe emits a probe frame and accounts a loss tick.
-func (c *Conn) sendProbe() {
+// sendProbe emits a probe frame, accounts a loss tick and returns the
+// embedded timestamp (used to match its reply).
+func (c *Conn) sendProbe() int64 {
+	now := time.Now().UnixMilli()
 	ts := make([]byte, 8)
-	binary.BigEndian.PutUint64(ts, uint64(time.Now().UnixMilli()))
+	binary.BigEndian.PutUint64(ts, uint64(now))
 	_ = c.writeFrame(FrameProbe, ts)
 	c.mu.Lock()
 	c.probeLoss++
 	c.mu.Unlock()
+	return now
+}
+
+// Ping sends one probe and waits for its reply. It runs before a pooled
+// connection is handed to a user stream, so no other reader is active.
+func (c *Conn) Ping(timeout time.Duration) error {
+	ts := c.sendProbe()
+	_ = c.Conn.SetReadDeadline(time.Now().Add(timeout))
+	defer c.Conn.SetReadDeadline(time.Time{})
+	for {
+		plain, err := c.readFrame()
+		if err != nil {
+			return err
+		}
+		if len(plain) == 0 || plain[0] != FrameReply {
+			continue
+		}
+		replied := int64(binary.BigEndian.Uint64(plain[1:9]))
+		if replied == ts {
+			return nil
+		}
+	}
 }
 
 // quality returns the smoothed RTT and consecutive probe losses.
