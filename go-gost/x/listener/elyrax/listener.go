@@ -82,19 +82,38 @@ func (l *elyraxListener) Init(md mdata.Metadata) (err error) {
 	go l.acceptLoop()
 	if l.useKCP {
 		// UDP/KCP 同端口双栈(竞速拨号的接收侧):绑定 TCP 监听实际端口,
-		// 保证与 ln.Addr() 端口号一致(:0 测试下 UDP 不会漂到别的端口)
-		pc, err := net.ListenPacket("udp", l.ln.Addr().String())
-		if err == nil {
-			srv, serr := codec.ServeKCP(pc, secret, l.fec)
-			if serr != nil {
-				pc.Close()
-			} else {
-				l.kcpSrv = srv
-				go l.kcpAcceptLoop()
-			}
-		}
+		// 保证与 ln.Addr() 端口号一致(:0 测试下 UDP 不会漂到别的端口)。
+		// 监听器重建时旧 UDP socket 可能尚未释放,绑定失败被静默吞掉
+		// 会让新监听器永久缺失 KCP 服务端(现场实证:重启后 ~30s 配置
+		// 重推,KCP 随即死亡)——改为后台重试绑定,自愈。
+		go l.serveKCPWithRetry(secret)
 	}
 	return nil
+}
+
+// serveKCPWithRetry binds the UDP/KCP server on the listener's port,
+// retrying for a short window so a transient bind conflict during
+// listener recreation never leaves the listener without a KCP side.
+func (l *elyraxListener) serveKCPWithRetry(secret []byte) {
+	addr := l.ln.Addr().String()
+	for attempt := 0; attempt < 10; attempt++ {
+		select {
+		case <-l.done:
+			return
+		default:
+		}
+		pc, err := net.ListenPacket("udp", addr)
+		if err == nil {
+			srv, serr := codec.ServeKCP(pc, secret, l.fec)
+			if serr == nil {
+				l.kcpSrv = srv
+				go l.kcpAcceptLoop()
+				return
+			}
+			pc.Close()
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
 }
 
 func (l *elyraxListener) Accept() (net.Conn, error) {
