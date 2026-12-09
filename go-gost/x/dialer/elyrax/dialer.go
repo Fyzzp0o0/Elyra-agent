@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/go-gost/core/dialer"
 	"github.com/go-gost/core/logger"
@@ -37,7 +38,15 @@ func NewDialer(opts ...dialer.Option) dialer.Dialer {
 	}
 }
 
+// 测试用:KCP 路强制失败(模拟生产 UDP 阻断)。
+var errTestKCPDown = errors.New("test: kcp down")
+
+// kcpHandshakeTimeout 必须小于监听端 1.5s 配对宽限,保证顶替
+// TCP 能在宽限前到达并完成配对。
+const kcpHandshakeTimeout = 1200 * time.Millisecond
+
 type elyraxDialer struct {
+	failKCP  bool
 	secret   []byte
 	route    string
 	useKCP   bool
@@ -119,16 +128,18 @@ func (d *elyraxDialer) dialRace(ctx context.Context, addr string, options dialer
 	type result struct {
 		conn net.Conn
 		err  error
+		kcp  bool
 	}
 	ch := make(chan result, 2)
-	race := func(dialFn func() (net.Conn, error)) {
+	race := func(dialFn func() (net.Conn, error), kcp bool) {
 		conn, err := dialFn()
-		ch <- result{conn, err}
+		ch <- result{conn: conn, err: err, kcp: kcp}
 	}
-	go race(func() (net.Conn, error) { return d.dialTCPWithToken(ctx, addr, options, token) })
-	go race(func() (net.Conn, error) { return d.dialKCPWithToken(ctx, addr, options, token) })
+	go race(func() (net.Conn, error) { return d.dialTCPWithToken(ctx, addr, options, token) }, false)
+	go race(func() (net.Conn, error) { return d.dialKCPWithToken(ctx, addr, options, token) }, true)
 
 	var firstErr error
+	firstErrKCP := false
 	for i := 0; i < 2; i++ {
 		select {
 		case res := <-ch:
@@ -146,21 +157,50 @@ func (d *elyraxDialer) dialRace(ctx context.Context, addr string, options dialer
 				}
 				if i == 0 {
 					go func() {
+						nudged := false
 						select {
 						case second := <-ch:
-							if second.err == nil {
+							switch {
+							case second.err == nil:
+								if second.kcp && nudged {
+									// 顶替后迟到的 KCP:丢弃,避免服务端
+									// 出现第二条独立交付的杂散流
+									second.conn.Close()
+									return
+								}
 								pair.AddLink(second.conn.(*codec.Conn))
-							} else if second.conn != nil {
-								second.conn.Close()
+							case second.kcp:
+								// KCP 路失败(UDP 阻断等):用第二条同 token
+								// TCP 顶替配对,触发监听端立即交付,
+								// 避免等满 1.5s 配对宽限
+								nudged = true
+								if nudge, err := d.dialTCPWithToken(
+									context.Background(), addr,
+									dialer.DialOptions{}, token); err == nil {
+									nudge.Close()
+								}
+							default:
+								if second.conn != nil {
+									second.conn.Close()
+								}
 							}
 						case <-ctx.Done():
 						}
 					}()
+				} else if firstErrKCP && !res.kcp {
+					// 先到的是 KCP 失败、后到的是 TCP 成功:
+					// 同样用第二条同 token TCP 顶替配对
+					if nudge, err := d.dialTCPWithToken(
+						context.Background(), addr,
+						dialer.DialOptions{}, token); err == nil {
+						nudge.Close()
+					}
 				}
 				return pair, nil
 			}
 			if firstErr == nil {
 				firstErr = res.err
+				firstErrKCP = res.kcp
 			}
 		case <-ctx.Done():
 			return nil, ctx.Err()
@@ -190,7 +230,14 @@ func (d *elyraxDialer) dialTCPWithToken(ctx context.Context, addr string, option
 	if err != nil {
 		return nil, fmt.Errorf("elyrax: dial: %w", err)
 	}
-	return d.finishHandshake(raw, token)
+	_ = raw.SetDeadline(time.Now().Add(5 * time.Second))
+	conn, err := d.finishHandshake(raw, token)
+	if err != nil {
+		raw.Close()
+		return nil, err
+	}
+	_ = raw.SetDeadline(time.Time{})
+	return conn, nil
 }
 
 func (d *elyraxDialer) dialKCP(ctx context.Context, addr string, options dialer.DialOptions) (net.Conn, error) {
@@ -198,6 +245,9 @@ func (d *elyraxDialer) dialKCP(ctx context.Context, addr string, options dialer.
 }
 
 func (d *elyraxDialer) dialKCPWithToken(_ context.Context, addr string, _ dialer.DialOptions, token []byte) (net.Conn, error) {
+	if d.failKCP {
+		return nil, errTestKCPDown
+	}
 	fecOn := d.fec == "on" || (d.fec == "adaptive" && d.lastLoss.Load())
 	return d.dialKCPWithFEC(addr, fecOn, token)
 }
@@ -212,11 +262,15 @@ func (d *elyraxDialer) dialKCPWithFEC(addr string, fec bool, token []byte) (net.
 	if err != nil {
 		return nil, err
 	}
+	// KCP 握手期限:UDP 被阻断时快速失败,以便竞速回退 TCP 并触发
+	// 同 token 第二条 TCP 顶替配对(否则监听端等满 1.5s 配对宽限)。
+	_ = sess.SetDeadline(time.Now().Add(kcpHandshakeTimeout))
 	conn, err := d.finishHandshake(sess, token)
 	if err != nil {
 		sess.Close()
 		return nil, err
 	}
+	_ = sess.SetDeadline(time.Time{})
 	return conn, nil
 }
 
