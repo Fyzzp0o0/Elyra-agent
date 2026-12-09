@@ -53,11 +53,17 @@ type linkQuality struct {
 }
 
 // NewPairConn builds the switching pair; both conns must share a session.
+// 活跃路偏好 TCP(健康链路上 TCP 时延更低;KCP 保留为备用路,
+// 活跃路变坏时由监控切回)。
 func NewPairConn(a, b *Conn) *PairConn {
+	active := a
+	if a != nil && b != nil && !a.IsTCP() && b.IsTCP() {
+		active = b
+	}
 	p := &PairConn{
 		a:       a,
 		b:       b,
-		active:  a,
+		active:  active,
 		metrics: [2]*linkQuality{{activeS: true}, {}},
 		readCh:  make(chan []byte, 64),
 		quit:    make(chan struct{}),
@@ -85,13 +91,24 @@ func (p *PairConn) Links() int {
 }
 
 // AddLink attaches the standby transport after establishment.
+// 附加的是 TCP 且当前活跃路不是 TCP 时,把活跃路让给 TCP。
 func (p *PairConn) AddLink(c *Conn) {
 	p.mu.Lock()
 	if p.b == nil {
 		p.b = c
 		go p.readLoop(c)
+		if c.IsTCP() && p.active != nil && !p.active.IsTCP() {
+			p.active = c
+		}
 	}
 	p.mu.Unlock()
+}
+
+// ActiveIsTCP reports whether the current sending link is TCP.
+func (p *PairConn) ActiveIsTCP() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.active != nil && p.active.IsTCP()
 }
 
 func (p *PairConn) Read(dst []byte) (int, error) {

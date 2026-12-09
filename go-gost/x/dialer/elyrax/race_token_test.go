@@ -67,7 +67,7 @@ func TestAdaptiveRaceSharesToken(t *testing.T) {
 		t.Fatal("server did not deliver promptly (token pairing failed?)")
 	}
 
-	// 备用路附加后,客户端应为双链路
+	// 备用路附加后,客户端应为双链路,且活跃路必须让位 TCP
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if pc.Links() == 2 {
@@ -78,7 +78,10 @@ func TestAdaptiveRaceSharesToken(t *testing.T) {
 	if got := pc.Links(); got != 2 {
 		t.Fatalf("expected 2 links after standby attach, got %d", got)
 	}
-	t.Logf("links=%d", pc.Links())
+	if !pc.ActiveIsTCP() {
+		t.Fatal("active link must be TCP after race attach")
+	}
+	t.Logf("links=%d activeTCP=%v", pc.Links(), pc.ActiveIsTCP())
 
 	// 服务端只应交付一条连接(配对成功)
 	select {

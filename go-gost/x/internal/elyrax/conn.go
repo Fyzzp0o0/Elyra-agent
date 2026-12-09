@@ -279,6 +279,16 @@ func (c *Conn) Ping(timeout time.Duration) error {
 }
 
 // quality returns the smoothed RTT and consecutive probe losses.
+// IsTCP reports whether the underlying transport is TCP(用于双路偏好:
+// 健康链路上 TCP 是更优数据载体,竞速中 KCP 常因少一个 RTT 先到,
+// 应把活跃路让给 TCP)。
+func (c *Conn) IsTCP() bool {
+	if c == nil || c.Conn == nil || c.Conn.RemoteAddr() == nil {
+		return false
+	}
+	return c.Conn.RemoteAddr().Network() == "tcp"
+}
+
 func (c *Conn) quality() (time.Duration, int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
