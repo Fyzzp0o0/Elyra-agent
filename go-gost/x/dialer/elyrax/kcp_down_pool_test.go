@@ -134,3 +134,44 @@ func TestAdaptivePoolSurvivesKCPDown(t *testing.T) {
 		t.Logf("%s: mean=%v", name, total/20)
 	}
 }
+
+// TestKCPDownColdStart: KCP 死时,池空的首条连接(冷启动)建立+回显
+// 必须亚秒级——KCP 300ms 超时后顶替配对,不得拖到 1.2s 超时+
+// 1.5s 宽限(生产 v2rayN 单次测速的残留延迟来源)。
+func TestKCPDownColdStart(t *testing.T) {
+	secretHex := newTestSecret()
+	exit := newAbHop(t, secretHex, "r-cold", "", false, 0)
+	defer exit.ln.Close()
+	relay := newAbHop(t, secretHex, "r-cold", exit.ln.Addr().String(), true, 0)
+	defer relay.ln.Close()
+	relay.dialer.failKCP = true
+
+	entry := NewDialer().(*elyraxDialer)
+	entry.failKCP = true
+	if err := entry.Init(xmetadata.NewMetadata(map[string]any{
+		"elyrax.secret": secretHex, "elyrax.route": "r-cold",
+		"kcp": true, "elyrax.pool": "on", "elyrax.pool.size": 8,
+	})); err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now()
+	c, err := entry.Dial(context.Background(), relay.ln.Addr().String())
+	if err != nil {
+		t.Fatalf("cold dial: %v", err)
+	}
+	if _, err := c.Write([]byte("P")); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 1)
+	_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, err := io.ReadFull(c, buf); err != nil {
+		t.Fatalf("cold echo: %v", err)
+	}
+	c.Close()
+	elapsed := time.Since(start)
+	t.Logf("cold first conn(KCP死): %v", elapsed)
+	if elapsed > time.Second {
+		t.Fatalf("cold first conn took %v, want < 1s", elapsed)
+	}
+}

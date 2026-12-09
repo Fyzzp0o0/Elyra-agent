@@ -41,9 +41,11 @@ func NewDialer(opts ...dialer.Option) dialer.Dialer {
 // 测试用:KCP 路强制失败(模拟生产 UDP 阻断)。
 var errTestKCPDown = errors.New("test: kcp down")
 
-// kcpHandshakeTimeout 必须小于监听端 1.5s 配对宽限,保证顶替
-// TCP 能在宽限前到达并完成配对。
-const kcpHandshakeTimeout = 1200 * time.Millisecond
+// kcpHandshakeTimeout 必须明显小于监听端 1.5s 配对宽限,保证顶替
+// TCP 能在宽限前到达并完成配对。健康链路 KCP 握手通常 20-100ms,
+// 300ms 足够;UDP 被阻断时 300ms 快速失败并顶替,避免每条新连接
+// 白等秒级。
+const kcpHandshakeTimeout = 300 * time.Millisecond
 
 type elyraxDialer struct {
 	failKCP  bool
