@@ -148,7 +148,16 @@ func (l *elyraxListener) kcpAcceptLoop() {
 	for {
 		sess, err := l.kcpSrv.Accept()
 		if err != nil {
-			return
+			// 瞬态错误(杂散 UDP 包/ICMP 等)不得让循环永久退出:
+			// 曾经一次 Accept 错误就杀死整个 KCP 接收,此后所有
+			// 竞速握手挂起,每条连接白等 1.5s 配对宽限。
+			select {
+			case <-l.done:
+				return
+			default:
+			}
+			time.Sleep(time.Second)
+			continue
 		}
 		go l.handshakeAndDeliver(sess)
 	}
