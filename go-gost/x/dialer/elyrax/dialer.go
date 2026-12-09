@@ -49,6 +49,7 @@ const kcpHandshakeTimeout = 300 * time.Millisecond
 
 type elyraxDialer struct {
 	failKCP  bool
+	hangKCP  bool
 	secret   []byte
 	route    string
 	useKCP   bool
@@ -266,14 +267,39 @@ func (d *elyraxDialer) dialKCPWithFEC(addr string, fec bool, token []byte) (net.
 	}
 	// KCP 握手期限:UDP 被阻断时快速失败,以便竞速回退 TCP 并触发
 	// 同 token 第二条 TCP 顶替配对(否则监听端等满 1.5s 配对宽限)。
-	_ = sess.SetDeadline(time.Now().Add(kcpHandshakeTimeout))
-	conn, err := d.finishHandshake(sess, token)
-	if err != nil {
-		sess.Close()
-		return nil, err
+	// 注意:kcp-go 会吞掉底层 UDP 的读写超时,SetDeadline 不可靠,
+	// 必须用定时器 + 强制关会话让阻塞的握手读立即返回。
+	type res struct {
+		conn net.Conn
+		err  error
 	}
-	_ = sess.SetDeadline(time.Time{})
-	return conn, nil
+	ch := make(chan res, 1)
+	go func() {
+		if d.hangKCP {
+			// 测试钩子:模拟 UDP 静默丢弃(握手读挂起)
+			time.Sleep(10 * time.Minute)
+			ch <- res{err: errTestKCPDown}
+			return
+		}
+		conn, err := d.finishHandshake(sess, token)
+		ch <- res{conn, err}
+	}()
+	select {
+	case r := <-ch:
+		if r.err != nil {
+			sess.Close()
+			return nil, r.err
+		}
+		return r.conn, nil
+	case <-time.After(kcpHandshakeTimeout):
+		sess.Close()
+		// 非阻塞收割:Close 使阻塞读返回后 goroutine 自行退出
+		select {
+		case <-ch:
+		default:
+		}
+		return nil, fmt.Errorf("elyrax: kcp handshake timeout")
+	}
 }
 
 func (d *elyraxDialer) finishHandshake(raw net.Conn, token []byte) (net.Conn, error) {

@@ -175,3 +175,44 @@ func TestKCPDownColdStart(t *testing.T) {
 		t.Fatalf("cold first conn took %v, want < 1s", elapsed)
 	}
 }
+
+// TestKCPHangColdStart: UDP 静默丢弃(握手挂起)时,定时器超时必须
+// 生效并触发顶替配对——冷启动首连亚秒级(生产 1650ms 回归的根因:
+// kcp-go 吞掉 socket 超时,SetDeadline 无效)。
+func TestKCPHangColdStart(t *testing.T) {
+	secretHex := newTestSecret()
+	exit := newAbHop(t, secretHex, "r-hang", "", false, 0)
+	defer exit.ln.Close()
+	relay := newAbHop(t, secretHex, "r-hang", exit.ln.Addr().String(), true, 0)
+	defer relay.ln.Close()
+	relay.dialer.hangKCP = true
+
+	entry := NewDialer().(*elyraxDialer)
+	entry.hangKCP = true
+	if err := entry.Init(xmetadata.NewMetadata(map[string]any{
+		"elyrax.secret": secretHex, "elyrax.route": "r-hang",
+		"kcp": true, "elyrax.pool": "on", "elyrax.pool.size": 8,
+	})); err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now()
+	c, err := entry.Dial(context.Background(), relay.ln.Addr().String())
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	if _, err := c.Write([]byte("P")); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 1)
+	_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, err := io.ReadFull(c, buf); err != nil {
+		t.Fatalf("echo: %v", err)
+	}
+	c.Close()
+	elapsed := time.Since(start)
+	t.Logf("cold first conn(KCP 挂起): %v", elapsed)
+	if elapsed > time.Second {
+		t.Fatalf("cold first conn took %v, want < 1s", elapsed)
+	}
+}
