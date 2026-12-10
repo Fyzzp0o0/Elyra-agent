@@ -16,6 +16,7 @@ import (
 	mdata "github.com/go-gost/core/metadata"
 	codec "github.com/go-gost/x/internal/elyrax"
 	mdutil "github.com/go-gost/x/metadata/util"
+	stats_wrapper "github.com/go-gost/x/observer/stats/wrapper"
 	"github.com/go-gost/x/registry"
 )
 
@@ -211,6 +212,9 @@ func (l *elyraxListener) handshakeAndDeliver(raw net.Conn) {
 }
 
 func (l *elyraxListener) deliver(conn net.Conn) {
+	if l.options.Stats != nil {
+		conn = stats_wrapper.WrapConn(conn, l.options.Stats)
+	}
 	select {
 	case l.accCh <- conn:
 	case <-l.done:

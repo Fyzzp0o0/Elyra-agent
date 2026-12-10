@@ -374,10 +374,8 @@ func (s *defaultService) setState(state State) {
 }
 
 func (s *defaultService) observeStats(ctx context.Context) {
-	if s.options.observer == nil {
-		return
-	}
-
+	// 流量统计不依赖外部 observer 配置:面板不下发 observer 时,
+	// 仍周期性把服务统计汇入全局流量管理器(否则节点流量恒 0)。
 	d := s.options.observerPeriod
 	if d == 0 {
 		d = 5 * time.Second
@@ -396,7 +394,7 @@ func (s *defaultService) observeStats(ctx context.Context) {
 		case <-ticker.C:
 
 			// First, try to send any pending events
-			if len(events) > 0 {
+			if s.options.observer != nil && len(events) > 0 {
 				if err := s.options.observer.Observe(ctx, events); err == nil {
 					events = nil
 				}
@@ -434,9 +432,11 @@ func (s *defaultService) observeStats(ctx context.Context) {
 					globalManager.addServiceTraffic(s.name, int64(outputBytes), int64(inputBytes))
 				}
 
-				if err := s.options.observer.Observe(ctx, evs); err != nil {
-					fmt.Printf("发送观察器事件失败: %v", err)
-					events = evs
+				if s.options.observer != nil {
+					if err := s.options.observer.Observe(ctx, evs); err != nil {
+						fmt.Printf("发送观察器事件失败: %v", err)
+						events = evs
+					}
 				}
 			}
 
