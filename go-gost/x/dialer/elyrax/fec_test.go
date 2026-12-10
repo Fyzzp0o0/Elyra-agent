@@ -58,7 +58,7 @@ func TestFECOnRoundTrip(t *testing.T) {
 	// 直接走 KCP+FEC 拨号(不经竞速/配对):本测试只验证
 	// BlockCrypt 与 FEC 在编解码层的共存,不依赖竞速时序
 	// (竞速在部分 CI 环境的 UDP 行为不稳定)。
-	conn, err := d.dialKCPWithFEC(ln.Addr().String(), true, nil)
+	conn, err := d.dialKCPWithFEC(ln.Addr().String(), true)
 	if err != nil {
 		t.Fatal(err)
 	}

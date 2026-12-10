@@ -12,6 +12,13 @@ import (
 
 // RekeyBytes is the per-direction byte budget after which the session key
 // is rolled (deterministic: both sides roll at the same boundary).
+// 帧类型(数据 / 探测请求 / 探测应答);填充帧见 shape.go。
+const (
+	FrameData  = 0
+	FrameProbe = 1
+	FrameReply = 2
+)
+
 const RekeyBytes = 1 << 30 // 1 GiB
 
 // IdleRekeyAfter triggers a rekey on the next frame after a quiescent

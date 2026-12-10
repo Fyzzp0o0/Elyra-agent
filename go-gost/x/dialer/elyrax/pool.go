@@ -59,26 +59,18 @@ func (d *elyraxDialer) poolFor(addr string) *hopPool {
 	return p
 }
 
-// buildPoolConn dials one pooled connection: adaptive 隧道预建双路
-// Pair(竞速返回 PairConn,备用路后台附加);tcp 隧道预建单路。
+// buildPoolConn dials one pooled connection(仅 TCP 单路)。
 func (d *elyraxDialer) buildPoolConn(ctx context.Context, addr string) (net.Conn, error) {
-	if d.useKCP {
-		return d.dialRace(ctx, addr, dialer.DialOptions{})
-	}
 	return d.dialTCP(ctx, addr, dialer.DialOptions{})
 }
 
 // validatePooled checks liveness of a pooled conn before checkout:
-// 单路用探测往返;双路 Pair 用 lastRx 活性(监控每秒探测刷新)。
+// 单路探测往返验活。
 func validatePooled(c net.Conn) bool {
-	switch v := c.(type) {
-	case *codec.Conn:
-		return v.Ping(poolPingTimeout) == nil
-	case *codec.PairConn:
-		return v.Healthy(3 * time.Second)
-	default:
-		return false
+	if ec, ok := c.(*codec.Conn); ok {
+		return ec.Ping(poolPingTimeout) == nil
 	}
+	return false
 }
 
 // dialWithPool services one user connection through the exclusive pool.
@@ -132,9 +124,6 @@ func (d *elyraxDialer) refillLoop(p *hopPool) {
 			if err != nil {
 				time.Sleep(poolRefillWait)
 				continue
-			}
-			if pair, ok := conn.(*codec.PairConn); ok {
-				pair.Touch() // 建池完成标记活性
 			}
 			select {
 			case p.ch <- conn:
