@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -99,18 +98,15 @@ func (l *elyraxListener) Init(md mdata.Metadata) (err error) {
 // listener recreation never leaves the listener without a KCP side.
 func (l *elyraxListener) serveKCPWithRetry(secret []byte) {
 	addr := l.ln.Addr().String()
-	appendDiagLog("serveKCPWithRetry start addr=" + addr)
 	delay := 300 * time.Millisecond
 	for attempt := 0; ; attempt++ {
 		select {
 		case <-l.done:
-			appendDiagLog("serveKCPWithRetry abort: listener closed")
 			return
 		default:
 		}
 		pc, err := net.ListenPacket("udp", addr)
 		if err != nil {
-			appendDiagLog("serveKCPWithRetry attempt " + fmt.Sprint(attempt) + " bind err: " + err.Error())
 			time.Sleep(delay)
 			if delay < 15*time.Second {
 				delay = delay * 2
@@ -119,14 +115,12 @@ func (l *elyraxListener) serveKCPWithRetry(secret []byte) {
 		}
 		srv, serr := codec.ServeKCP(pc, secret, l.fec)
 		if serr != nil {
-			appendDiagLog("serveKCPWithRetry attempt " + fmt.Sprint(attempt) + " serve err: " + serr.Error())
 			pc.Close()
 			time.Sleep(delay)
 			continue
 		}
 		l.udpConn = pc
 		l.kcpSrv = srv
-		appendDiagLog("serveKCPWithRetry OK attempt=" + fmt.Sprint(attempt))
 		go l.kcpAcceptLoop()
 		return
 	}
@@ -200,7 +194,6 @@ func (l *elyraxListener) kcpAcceptLoop() {
 			time.Sleep(time.Second)
 			continue
 		}
-		appendDiagLog("kcp session accepted from " + sess.RemoteAddr().String())
 		go l.handshakeAndDeliver(sess)
 	}
 }
@@ -208,7 +201,6 @@ func (l *elyraxListener) kcpAcceptLoop() {
 func (l *elyraxListener) handshakeAndDeliver(raw net.Conn) {
 	conn, err := codec.NewConn(raw, l.secret, l.route, nil)
 	if err != nil {
-		appendDiagLog("handshake rejected (" + raw.LocalAddr().Network() + "): " + err.Error())
 		if l.logger != nil {
 			l.logger.Debugf("elyrax: handshake rejected: %v", err)
 		}
@@ -264,13 +256,3 @@ type emptyAddr struct{}
 
 func (emptyAddr) Network() string { return "tcp" }
 func (emptyAddr) String() string  { return ":0" }
-
-// appendDiagLog 追加诊断日志(生产定位用,量极小:仅错误与会话事件)。
-func appendDiagLog(msg string) {
-	f, err := os.OpenFile("/tmp/elyra-kcp-errors.log", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
-		return
-	}
-	defer f.Close()
-	_, _ = f.WriteString(time.Now().Format("2006-01-02 15:04:05") + " " + msg + "\n")
-}
