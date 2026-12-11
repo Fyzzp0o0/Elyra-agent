@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 )
@@ -106,7 +107,8 @@ func (s *Session) Open(frame []byte) ([]byte, error) {
 	binary.LittleEndian.PutUint64(nonce[4:], counter)
 	plain, err := s.recvCipher.Open(nil, nonce[:], frame[10:], nil)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("elyrax: frame auth failed (frame counter=%d, session recvCtr=%d, hdrLen=%d): %w",
+			counter, s.recvCtr, plainLen, err)
 	}
 	s.recvWindow.mark(counter)
 	if counter >= s.recvCtr {

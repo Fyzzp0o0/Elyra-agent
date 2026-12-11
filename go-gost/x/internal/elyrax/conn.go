@@ -238,6 +238,23 @@ func (c *Conn) Write(p []byte) (int, error) {
 func (c *Conn) writeFrame(typ byte, p []byte) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
+	// 帧格式的明文长度为 2 字节(最大 65535)。调用方(如 relay 连接器
+	// 把请求头与首块 64KB 数据合并)可能一次写入 > 65535 字节,超过
+	// 的部分会在 uint16 截断,接收方按截断长度取密文 → MAC 认证失败
+	// (生产上行测速的根因)。这里把超长写入按线格式上限拆成多个
+	// 独立帧,每帧各占一个计数器,接收方逐帧解密,流字节不变。
+	// 长度字段记录的是「帧类型字节 + 明文」的总长,上限 0xFFFF;
+	// 因此明文上限为 0xFFFE,否则 1+len 溢出截断。
+	const maxFramePayload = 0xFFFE
+	for len(p) > maxFramePayload {
+		frame := make([]byte, 1, 1+maxFramePayload)
+		frame[0] = typ
+		frame = append(frame, p[:maxFramePayload]...)
+		if err := c.writeAll(c.sess.Seal(frame)); err != nil {
+			return err
+		}
+		p = p[maxFramePayload:]
+	}
 	frame := make([]byte, 1, 1+len(p))
 	frame[0] = typ
 	frame = append(frame, p...)
