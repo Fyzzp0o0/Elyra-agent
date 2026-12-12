@@ -35,7 +35,9 @@ func TestObfsRoundtrip(t *testing.T) {
 		t.Fatal("obfs 开启后长度字段仍为明文")
 	}
 
-	out, err := responder.Open(append([]byte{}, sealed...))
+	fr := append([]byte{}, sealed...)
+	responder.UnmaskHeader(fr[:10])
+	out, err := responder.Open(fr)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -46,7 +48,9 @@ func TestObfsRoundtrip(t *testing.T) {
 	// 双向多帧:流密钥按帧序推进,连续帧也能正确解密
 	for i := 0; i < 5; i++ {
 		sealed := initiator.Seal([]byte{byte(i)})
-		out, err := responder.Open(append([]byte{}, sealed...))
+		fr := append([]byte{}, sealed...)
+		responder.UnmaskHeader(fr[:10])
+		out, err := responder.Open(fr)
 		if err != nil {
 			t.Fatalf("frame %d: %v", i, err)
 		}
@@ -61,7 +65,9 @@ func TestObfsMismatchFails(t *testing.T) {
 	initiator.EnableObfs() // 仅一侧开启
 
 	sealed := initiator.Seal([]byte{'x'})
-	if _, err := responder.Open(append([]byte{}, sealed...)); err == nil {
+	fr := append([]byte{}, sealed...)
+	responder.UnmaskHeader(fr[:10])
+	if _, err := responder.Open(fr); err == nil {
 		t.Fatal("单侧开启 obfs 时必须认证失败")
 	}
 }
@@ -76,7 +82,9 @@ func TestObfsOffKeepsPlainHeader(t *testing.T) {
 	if binary.LittleEndian.Uint16(sealed[8:10]) != 1 {
 		t.Fatal("未开启 obfs 时长度字段应为明文 1")
 	}
-	if _, err := responder.Open(append([]byte{}, sealed...)); err != nil {
+	fr := append([]byte{}, sealed...)
+	responder.UnmaskHeader(fr[:10])
+	if _, err := responder.Open(fr); err != nil {
 		t.Fatalf("Open: %v", err)
 	}
 }

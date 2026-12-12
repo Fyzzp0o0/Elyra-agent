@@ -102,14 +102,25 @@ func (s *Session) Seal(plaintext []byte) []byte {
 // repeats (anti-replay).
 var ErrReplay = errors.New("elyrax: 重放帧被丢弃")
 
-// Open decrypts one frame and enforces the replay window.
+// UnmaskHeader 对 10 字节帧头做混淆解除(obfs 开启时)。
+// 读取侧必须先调用本方法拿到明文长度,才能定界帧体。
+func (s *Session) UnmaskHeader(hdr []byte) {
+	if len(hdr) < 10 {
+		return
+	}
+	s.recvMu.Lock()
+	s.obfsRecv.mask(hdr[:10])
+	s.recvMu.Unlock()
+}
+
+// Open decrypts one frame(帧头须已由 UnmaskHeader 解混淆)并执行
+// 防重放窗口。
 func (s *Session) Open(frame []byte) ([]byte, error) {
 	if len(frame) < 10+tagSize {
 		return nil, errors.New("elyrax: 帧过短")
 	}
 	s.recvMu.Lock()
 	defer s.recvMu.Unlock()
-	s.obfsRecv.mask(frame[:10])
 	counter := binary.LittleEndian.Uint64(frame[:8])
 	if !s.recvWindow.check(counter) {
 		return nil, ErrReplay

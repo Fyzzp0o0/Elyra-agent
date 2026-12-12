@@ -259,6 +259,9 @@ func (c *Conn) readFrame() ([]byte, error) {
 	if _, err := readFull(c.Conn, header); err != nil {
 		return nil, err
 	}
+	// obfs 开启时帧头是混淆的:先解出明文长度,再按长度定界读
+	// 帧体(否则读到的长度是密文,帧边界错乱)。
+	c.sess.UnmaskHeader(header[:10])
 	plainLen := int(binary.LittleEndian.Uint16(header[8:10]))
 	if plainLen > 64*1024 {
 		return nil, errors.New("elyrax: 帧过大")
