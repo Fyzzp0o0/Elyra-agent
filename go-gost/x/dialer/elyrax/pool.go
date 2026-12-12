@@ -37,7 +37,7 @@ type hopPool struct {
 }
 
 func (d *elyraxDialer) poolEnabled() bool {
-	return d.poolOn && !d.useKCP && !d.shape
+	return d.poolOn && !d.shape
 }
 
 // poolFor returns (creating if needed) the pool for the next-hop addr.
@@ -59,8 +59,11 @@ func (d *elyraxDialer) poolFor(addr string) *hopPool {
 	return p
 }
 
-// buildPoolConn dials one pooled connection(仅 TCP 单路)。
+// buildPoolConn dials one pooled connection(按当前传输:tcp 或 ws)。
 func (d *elyraxDialer) buildPoolConn(ctx context.Context, addr string) (net.Conn, error) {
+	if d.wsMode != "" {
+		return d.dialWS(ctx, addr, dialer.DialOptions{})
+	}
 	return d.dialTCP(ctx, addr, dialer.DialOptions{})
 }
 

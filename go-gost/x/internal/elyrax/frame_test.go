@@ -106,16 +106,16 @@ func TestReplayWindowDropsOld(t *testing.T) {
 func TestRekeyKeepsLink(t *testing.T) {
 	i, r := testSessions(t)
 	// 手动把发送字节推到预算边界,触发发送侧重钥
-	i.mu.Lock()
+	i.sendMu.Lock()
 	i.sentBytes = RekeyBytes
-	i.mu.Unlock()
+	i.sendMu.Unlock()
 	f := i.Seal([]byte("after-rekey"))
 	got, err := r.Open(f)
 	// 接收侧尚未到边界 → 双方密钥错位,应解密失败?不:接收侧按其 recvBytes
 	// 判定;为对齐,接收侧手动同推到边界
-	r.mu.Lock()
+	r.recvMu.Lock()
 	r.recvBytes = RekeyBytes
-	r.mu.Unlock()
+	r.recvMu.Unlock()
 	got, err = r.Open(f)
 	if err != nil {
 		t.Fatalf("open after rekey: %v", err)

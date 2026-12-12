@@ -58,7 +58,8 @@ func TestDialerPoolMetadata(t *testing.T) {
 		{"开池默认大小", map[string]any{"elyrax.secret": secretHex, "elyrax.route": "r", "elyrax.pool": "on"}, true, 4},
 		{"开池指定大小", map[string]any{"elyrax.secret": secretHex, "elyrax.route": "r", "elyrax.pool": "on", "elyrax.pool.size": 8}, true, 8},
 		{"大小钳制", map[string]any{"elyrax.secret": secretHex, "elyrax.route": "r", "elyrax.pool": "on", "elyrax.pool.size": 64}, true, 16},
-		{"kcp 忽略池", map[string]any{"elyrax.secret": secretHex, "elyrax.route": "r", "elyrax.pool": "on", "kcp": true}, false, 4},
+		{"quic 允许池", map[string]any{"elyrax.secret": secretHex, "elyrax.route": "r", "elyrax.pool": "on", "quic": true}, true, 4},
+		{"ws 允许池", map[string]any{"elyrax.secret": secretHex, "elyrax.route": "r", "elyrax.pool": "on", "ws": "ws"}, true, 4},
 		{"整形忽略池", map[string]any{"elyrax.secret": secretHex, "elyrax.route": "r", "elyrax.pool": "on", "elyrax.shape": true}, false, 4},
 	}
 	for _, tc := range cases {

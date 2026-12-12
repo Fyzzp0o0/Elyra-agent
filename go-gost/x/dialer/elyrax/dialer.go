@@ -1,5 +1,5 @@
 // Package elyrax implements the ElyraX tunnel dialer (initiator side).
-// 单路传输:仅 TCP 或仅 KCP;预建池仅适配仅 TCP。
+// 单路传输:仅 TCP 或仅 QUIC;预建池仅适配仅 TCP。
 package elyrax
 
 import (
@@ -37,21 +37,11 @@ func NewDialer(opts ...dialer.Option) dialer.Dialer {
 	}
 }
 
-// 测试用:KCP 路强制失败 / 挂起(模拟生产 UDP 阻断)。
-var errTestKCPDown = errors.New("test: kcp down")
-
-// kcpHandshakeTimeout:KCP 握手期限(UDP 阻断时快速失败;健康链路
-// 通常 20-100ms,300ms 足够)。kcp-go 会吞掉底层 socket 读写超时,
-// SetDeadline 不可靠,故用定时器 + 强制关会话实现。
-const kcpHandshakeTimeout = 300 * time.Millisecond
-
 type elyraxDialer struct {
-	failKCP  bool
-	hangKCP  bool
 	secret   []byte
 	route    string
-	useKCP   bool
-	fec      string // "on" | "off"
+	useQUIC  bool
+	wsMode   string // "ws" | "wss" | ""
 	shape    bool   // 轻档特征弱化(包长填充 + 恒速整形)
 	poolOn   bool
 	poolSize int
@@ -63,10 +53,10 @@ type elyraxDialer struct {
 
 func (d *elyraxDialer) Init(md mdata.Metadata) (err error) {
 	d.route = strings.TrimSpace(mdutil.GetString(md, codec.MetadataRouteKey))
-	d.useKCP = mdutil.GetBool(md, "kcp")
-	d.fec = strings.TrimSpace(mdutil.GetString(md, "elyrax.fec"))
-	if d.fec == "" {
-		d.fec = "off"
+	d.useQUIC = mdutil.GetBool(md, "quic")
+	d.wsMode = strings.TrimSpace(mdutil.GetString(md, "ws"))
+	if d.wsMode != "ws" && d.wsMode != "wss" {
+		d.wsMode = ""
 	}
 	d.shape = mdutil.GetBool(md, "elyrax.shape")
 	secretHex := strings.TrimSpace(mdutil.GetString(md, codec.MetadataSecretKey))
@@ -90,7 +80,7 @@ func (d *elyraxDialer) Init(md mdata.Metadata) (err error) {
 	if d.poolSize > poolMaxSize {
 		d.poolSize = poolMaxSize
 	}
-	if d.useKCP || d.shape {
+	if d.shape {
 		d.poolOn = false
 	}
 	d.pools = make(map[string]*hopPool)
@@ -109,8 +99,11 @@ func (d *elyraxDialer) Dial(ctx context.Context, addr string, opts ...dialer.Dia
 	for _, opt := range opts {
 		opt(&options)
 	}
-	if d.useKCP {
-		return d.dialKCP(ctx, addr, options)
+	if d.useQUIC {
+		return d.dialQUIC(ctx, addr, options)
+	}
+	if d.wsMode != "" {
+		return d.dialWS(ctx, addr, options)
 	}
 	if d.poolOn {
 		return d.dialWithPool(ctx, addr, options)
@@ -140,49 +133,27 @@ func (d *elyraxDialer) dialTCP(ctx context.Context, addr string, options dialer.
 	return conn, nil
 }
 
-func (d *elyraxDialer) dialKCP(ctx context.Context, addr string, options dialer.DialOptions) (net.Conn, error) {
-	if d.failKCP {
-		return nil, errTestKCPDown
+func (d *elyraxDialer) dialQUIC(ctx context.Context, addr string, options dialer.DialOptions) (net.Conn, error) {
+	conn, err := codec.DialQUIC(ctx, addr, d.secret, d.route)
+	if err != nil {
+		return nil, fmt.Errorf("elyrax: dial quic: %w", err)
 	}
-	fecOn := d.fec == "on"
-	return d.dialKCPWithFEC(addr, fecOn)
+	if d.shape {
+		conn.EnableShaping(codec.DefaultPadInterval)
+	}
+	return conn, nil
 }
 
-func (d *elyraxDialer) dialKCPWithFEC(addr string, fec bool) (net.Conn, error) {
-	sess, err := codec.DialKCP(addr, d.secret, fec)
+// dialWS 走 ws/wss 传输内胆(带池时同样复用)。
+func (d *elyraxDialer) dialWS(ctx context.Context, addr string, options dialer.DialOptions) (net.Conn, error) {
+	conn, err := codec.DialWS(ctx, addr, d.secret, d.route, d.wsMode)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("elyrax: dial ws: %w", err)
 	}
-	type res struct {
-		conn net.Conn
-		err  error
+	if d.shape {
+		conn.EnableShaping(codec.DefaultPadInterval)
 	}
-	ch := make(chan res, 1)
-	go func() {
-		if d.hangKCP {
-			// 测试钩子:模拟 UDP 静默丢弃(握手读挂起)
-			time.Sleep(10 * time.Minute)
-			ch <- res{err: errTestKCPDown}
-			return
-		}
-		conn, err := d.finishHandshake(sess, nil)
-		ch <- res{conn, err}
-	}()
-	select {
-	case r := <-ch:
-		if r.err != nil {
-			sess.Close()
-			return nil, r.err
-		}
-		return r.conn, nil
-	case <-time.After(kcpHandshakeTimeout):
-		sess.Close()
-		select {
-		case <-ch:
-		default:
-		}
-		return nil, fmt.Errorf("elyrax: kcp handshake timeout")
-	}
+	return conn, nil
 }
 
 func (d *elyraxDialer) finishHandshake(raw net.Conn, token []byte) (net.Conn, error) {

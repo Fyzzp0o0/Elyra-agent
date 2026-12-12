@@ -37,14 +37,14 @@ func NewListener(opts ...listener.Option) listener.Listener {
 }
 
 type elyraxListener struct {
-	udpConn net.PacketConn // KCP socket 直引用(Close 双保险释放)
+	udpConn net.PacketConn // QUIC socket 直引用(Close 双保险释放)
 	secret  []byte
 	route   string
-	useKCP  bool
-	fec     bool
+	useQUIC bool
+	wsMode  string // "ws" | "wss" | ""
 	shape   bool
 	ln      net.Listener
-	kcpSrv  *codec.KCPServer
+	quicSrv *codec.QUICServer
 	accCh   chan net.Conn
 	done    chan struct{}
 	once    sync.Once
@@ -55,8 +55,11 @@ type elyraxListener struct {
 
 func (l *elyraxListener) Init(md mdata.Metadata) (err error) {
 	l.route = strings.TrimSpace(mdutil.GetString(md, codec.MetadataRouteKey))
-	l.useKCP = mdutil.GetBool(md, "kcp")
-	l.fec = mdutil.GetString(md, "elyrax.fec") == "on"
+	l.useQUIC = mdutil.GetBool(md, "quic")
+	l.wsMode = strings.TrimSpace(mdutil.GetString(md, "ws"))
+	if l.wsMode != "ws" && l.wsMode != "wss" {
+		l.wsMode = ""
+	}
 	l.shape = mdutil.GetBool(md, "elyrax.shape")
 	secretHex := strings.TrimSpace(mdutil.GetString(md, codec.MetadataSecretKey))
 	if secretHex == "" {
@@ -80,21 +83,19 @@ func (l *elyraxListener) Init(md mdata.Metadata) (err error) {
 	}
 	l.ln = ln
 	go l.acceptLoop()
-	if l.useKCP {
-		// UDP/KCP 同端口双栈(竞速拨号的接收侧):绑定 TCP 监听实际端口,
-		// 保证与 ln.Addr() 端口号一致(:0 测试下 UDP 不会漂到别的端口)。
-		// 监听器重建时旧 UDP socket 可能尚未释放,绑定失败被静默吞掉
-		// 会让新监听器永久缺失 KCP 服务端(现场实证:重启后 ~30s 配置
-		// 重推,KCP 随即死亡)——改为后台重试绑定,自愈。
-		go l.serveKCPWithRetry(secret)
+	if l.useQUIC {
+		// QUIC 服务端绑定与 TCP 监听相同的端口号(QUIC 在 UDP 上)。
+		// 监听器重建时旧 UDP socket 可能尚未释放——保留后台重试绑定,
+		// 端口一空即自愈(此前 KCP 时代的现场教训)。
+		go l.serveQUICWithRetry(secret)
 	}
 	return nil
 }
 
-// serveKCPWithRetry binds the UDP/KCP server on the listener's port,
-// retrying for a short window so a transient bind conflict during
-// listener recreation never leaves the listener without a KCP side.
-func (l *elyraxListener) serveKCPWithRetry(secret []byte) {
+// serveQUICWithRetry binds the UDP/QUIC server on the listener's port,
+// retrying so a transient bind conflict during listener recreation
+// never leaves the listener without a QUIC side.
+func (l *elyraxListener) serveQUICWithRetry(secret []byte) {
 	addr := l.ln.Addr().String()
 	delay := 300 * time.Millisecond
 	for attempt := 0; ; attempt++ {
@@ -111,15 +112,14 @@ func (l *elyraxListener) serveKCPWithRetry(secret []byte) {
 			}
 			continue
 		}
-		srv, serr := codec.ServeKCP(pc, secret, l.fec)
+		srv, serr := codec.ServeQUIC(pc, l.handshakeAndDeliver)
 		if serr != nil {
 			pc.Close()
 			time.Sleep(delay)
 			continue
 		}
 		l.udpConn = pc
-		l.kcpSrv = srv
-		go l.kcpAcceptLoop()
+		l.quicSrv = srv
 		return
 	}
 }
@@ -149,14 +149,13 @@ func (l *elyraxListener) Close() error {
 		if l.ln != nil {
 			l.ln.Close()
 		}
-		// 直接释放 UDP socket:仅靠 kcp-go listener 的 Close 存在
-		// 释放不彻底的场景(现场实证:端口残留导致重建后 KCP
+		// 直接释放 UDP socket(端口残留会令重建后的 QUIC 服务端
 		// 永久缺失),双保险。
 		if l.udpConn != nil {
 			l.udpConn.Close()
 		}
-		if l.kcpSrv != nil {
-			l.kcpSrv.Close()
+		if l.quicSrv != nil {
+			l.quicSrv.Close()
 		}
 	})
 	return nil
@@ -173,26 +172,19 @@ func (l *elyraxListener) acceptLoop() {
 			}
 			return
 		}
-		go l.handshakeAndDeliver(raw)
-	}
-}
-
-func (l *elyraxListener) kcpAcceptLoop() {
-	for {
-		sess, err := l.kcpSrv.Accept()
-		if err != nil {
-			// 瞬态错误(杂散 UDP 包/ICMP 等)不得让循环永久退出:
-			// 曾经一次 Accept 错误就杀死整个 KCP 接收,此后所有
-			// 竞速握手挂起,每条连接白等 1.5s 配对宽限。
-			select {
-			case <-l.done:
-				return
-			default:
+		go func(raw net.Conn) {
+			if l.wsMode != "" {
+				up, uerr := codec.UpgradeWS(raw, l.wsMode)
+				if uerr != nil {
+					if l.logger != nil {
+						l.logger.Debugf("elyrax: ws upgrade rejected: %v", uerr)
+					}
+					return
+				}
+				raw = up
 			}
-			time.Sleep(time.Second)
-			continue
-		}
-		go l.handshakeAndDeliver(sess)
+			l.handshakeAndDeliver(raw)
+		}(raw)
 	}
 }
 

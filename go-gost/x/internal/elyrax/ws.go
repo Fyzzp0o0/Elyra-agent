@@ -1,0 +1,176 @@
+// WebSocket 传输内胆:同一套 ElyraX 握手+帧层跑在 ws/wss 上。
+// 用 gobwas/ws 在原始 TCP 连接上完成升级握手(无需 net/http),
+// 数据面为二进制帧流:写侧经 wsutil writer 成帧,读侧解析帧
+// 提取负载字节,双向适配为 net.Conn。
+package elyrax
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"io"
+	"net"
+	"net/url"
+	"sync"
+	"time"
+
+	"github.com/gobwas/ws"
+	"github.com/gobwas/ws/wsutil"
+)
+
+const wsPath = "/elyrax"
+
+// DialWS 拨 ws/wss 并完成 ElyraX 握手。tlsMode:"wss" 时先套 TLS。
+func DialWS(ctx context.Context, addr string, secret []byte, route, tlsMode string) (*Conn, error) {
+	var raw net.Conn
+	var err error
+	nd := &net.Dialer{}
+	if tlsMode == "wss" {
+		raw, err = tls.DialWithDialer(nd, "tcp", addr, &tls.Config{InsecureSkipVerify: true})
+	} else {
+		raw, err = nd.DialContext(ctx, "tcp", addr)
+	}
+	if err != nil {
+		return nil, err
+	}
+	scheme := "ws"
+	if tlsMode == "wss" {
+		scheme = "wss"
+	}
+	u, _ := url.Parse(scheme + "://" + addr + wsPath)
+	br, _, err := ws.Dialer{}.Upgrade(raw, u)
+	if err != nil {
+		raw.Close()
+		return nil, err
+	}
+	sc := newWSConn(raw, br, tlsMode == "wss")
+	_ = sc.SetDeadline(time.Now().Add(5 * time.Second))
+	c, err := DialElyraX(sc, secret, route, BuildPayload(route, nil))
+	if err != nil {
+		sc.Close()
+		return nil, err
+	}
+	_ = sc.SetDeadline(time.Time{})
+	return c, nil
+}
+
+// UpgradeWS 在监听器接受的原始 TCP/TLS 连接上完成 ws 升级,返回
+// 适配后的 net.Conn(尚未做 ElyraX 握手)。tlsMode:"wss" 时先做
+// TLS 服务端握手(自签名证书,与 QUIC 共用)。
+func UpgradeWS(raw net.Conn, tlsMode string) (net.Conn, error) {
+	if tlsMode == "wss" {
+		tlsCfg, err := quicServerTLS()
+		if err != nil {
+			raw.Close()
+			return nil, err
+		}
+		tlsConn := tls.Server(raw, tlsCfg)
+		if err := tlsConn.Handshake(); err != nil {
+			raw.Close()
+			return nil, err
+		}
+		raw = tlsConn
+	}
+	if _, err := ws.Upgrade(raw); err != nil {
+		raw.Close()
+		return nil, err
+	}
+	return newWSConn(raw, nil, tlsMode == "wss"), nil
+}
+
+// wsStreamConn 把 ws 二进制帧流适配为 net.Conn。
+type wsStreamConn struct {
+	raw     net.Conn
+	client  bool // 客户端帧需掩码
+	rbuf    *bufio.Reader
+	pending []byte
+
+	rmu sync.Mutex
+	wmu sync.Mutex
+}
+
+func newWSConn(raw net.Conn, br *bufio.Reader, client bool) *wsStreamConn {
+	return &wsStreamConn{raw: raw, rbuf: br, client: client}
+}
+
+func (c *wsStreamConn) Read(p []byte) (int, error) {
+	c.rmu.Lock()
+	defer c.rmu.Unlock()
+	if len(c.pending) > 0 {
+		n := copy(p, c.pending)
+		c.pending = c.pending[n:]
+		return n, nil
+	}
+	rd := io.Reader(c.raw)
+	if c.rbuf != nil {
+		rd = c.rbuf
+		c.rbuf = nil
+	}
+	var r *wsutil.Reader
+	if c.client {
+		r = wsutil.NewServerSideReader(rd) // 客户端读服务端帧(未掩码)
+	} else {
+		r = wsutil.NewClientSideReader(rd) // 服务端读客户端帧(掩码)
+	}
+	for {
+		hdr, err := r.NextFrame()
+		if err != nil {
+			return 0, err
+		}
+		switch hdr.OpCode {
+		case ws.OpBinary, ws.OpText, ws.OpContinuation:
+			if hdr.Length > int64(len(p)) {
+				c.pending = make([]byte, hdr.Length-int64(len(p)))
+				n := 0
+				if _, err := io.ReadFull(r, p); err != nil {
+					return 0, err
+				}
+				n = len(p)
+				if _, err := io.ReadFull(r, c.pending); err != nil {
+					return 0, err
+				}
+				return n, nil
+			}
+			return io.ReadFull(r, p[:hdr.Length])
+		case ws.OpPing:
+			_ = wsutil.WriteMessage(c.raw, ws.StateServerSide, ws.OpPong, nil)
+		case ws.OpPong, ws.OpClose:
+			// 忽略 pong;close 由底层 read 错误处理
+			_ = r.Discard()
+		default:
+			_ = r.Discard()
+		}
+	}
+}
+
+func (c *wsStreamConn) Write(p []byte) (int, error) {
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	var err error
+	if c.client {
+		err = wsutil.WriteClientBinary(c.raw, p)
+	} else {
+		err = wsutil.WriteServerBinary(c.raw, p)
+	}
+	if err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+func (c *wsStreamConn) Close() error {
+	c.wmu.Lock()
+	if c.client {
+		_ = wsutil.WriteMessage(c.raw, ws.StateClientSide, ws.OpClose, nil)
+	} else {
+		_ = wsutil.WriteMessage(c.raw, ws.StateServerSide, ws.OpClose, nil)
+	}
+	c.wmu.Unlock()
+	return c.raw.Close()
+}
+
+func (c *wsStreamConn) LocalAddr() net.Addr                { return c.raw.LocalAddr() }
+func (c *wsStreamConn) RemoteAddr() net.Addr               { return c.raw.RemoteAddr() }
+func (c *wsStreamConn) SetDeadline(t time.Time) error      { return c.raw.SetDeadline(t) }
+func (c *wsStreamConn) SetReadDeadline(t time.Time) error  { return c.raw.SetReadDeadline(t) }
+func (c *wsStreamConn) SetWriteDeadline(t time.Time) error { return c.raw.SetWriteDeadline(t) }

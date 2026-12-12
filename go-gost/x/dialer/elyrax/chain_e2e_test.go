@@ -181,14 +181,14 @@ func TestChainE2EWrongSecretPerHop(t *testing.T) {
 	}
 }
 
-func mustInit(t *testing.T, ln listener.Listener, secret, route string, kcp bool) {
+func mustInit(t *testing.T, ln listener.Listener, secret, route string, quic bool) {
 	t.Helper()
 	md := map[string]any{
 		"elyrax.secret": secret,
 		"elyrax.route":  route,
 	}
-	if kcp {
-		md["kcp"] = true
+	if quic {
+		md["quic"] = true
 	}
 	if err := ln.Init(xmetadata.NewMetadata(md)); err != nil {
 		t.Fatal(err)

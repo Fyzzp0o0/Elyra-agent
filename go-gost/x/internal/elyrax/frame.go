@@ -37,12 +37,15 @@ type Session struct {
 	sendCipher       cipher.AEAD
 	recvCipher       cipher.AEAD
 
-	mu         sync.Mutex
+	// 收发方向各自独立加锁:高吞吐下两个方向不再互相排队
+	// (此前单锁导致上行加密与下行解密串行)。
+	sendMu     sync.Mutex
 	sendCtr    uint64
-	recvCtr    uint64
 	sentBytes  uint64
-	recvBytes  uint64
 	lastSend   time.Time
+	recvMu     sync.Mutex
+	recvCtr    uint64
+	recvBytes  uint64
 	lastRecv   time.Time
 	recvWindow *replayWindow
 }
@@ -63,8 +66,8 @@ func newSession(sendKey, recvKey [keySize]byte) *Session {
 // Seal encrypts one frame. Rekey happens before sealing when the byte
 // budget or the idle timer demands it.
 func (s *Session) Seal(plaintext []byte) []byte {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.sendMu.Lock()
+	defer s.sendMu.Unlock()
 	if s.sentBytes >= RekeyBytes || time.Since(s.lastSend) > IdleRekeyAfter {
 		s.rollKey(true)
 	}
@@ -90,8 +93,8 @@ func (s *Session) Open(frame []byte) ([]byte, error) {
 	if len(frame) < 10+tagSize {
 		return nil, errors.New("elyrax: 帧过短")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.recvMu.Lock()
+	defer s.recvMu.Unlock()
 	counter := binary.LittleEndian.Uint64(frame[:8])
 	if !s.recvWindow.check(counter) {
 		return nil, ErrReplay
