@@ -43,11 +43,13 @@ type Session struct {
 	sendCtr    uint64
 	sentBytes  uint64
 	lastSend   time.Time
+	obfsSend   *obfsStream
 	recvMu     sync.Mutex
 	recvCtr    uint64
 	recvBytes  uint64
 	lastRecv   time.Time
 	recvWindow *replayWindow
+	obfsRecv   *obfsStream
 }
 
 func newSession(sendKey, recvKey [keySize]byte) *Session {
@@ -88,6 +90,7 @@ func (s *Session) Seal(plaintext []byte) []byte {
 	frame := make([]byte, 10, 10+len(out))
 	binary.LittleEndian.PutUint64(frame, s.sendCtr)
 	binary.LittleEndian.PutUint16(frame[8:], uint16(len(plaintext)))
+	s.obfsSend.mask(frame[:10])
 	frame = append(frame, out...)
 	s.sendCtr++
 	s.sentBytes += uint64(len(plaintext))
@@ -106,6 +109,7 @@ func (s *Session) Open(frame []byte) ([]byte, error) {
 	}
 	s.recvMu.Lock()
 	defer s.recvMu.Unlock()
+	s.obfsRecv.mask(frame[:10])
 	counter := binary.LittleEndian.Uint64(frame[:8])
 	if !s.recvWindow.check(counter) {
 		return nil, ErrReplay

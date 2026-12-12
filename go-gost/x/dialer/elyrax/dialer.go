@@ -43,6 +43,7 @@ type elyraxDialer struct {
 	useQUIC  bool
 	wsMode   string // "ws" | "wss" | ""
 	shape    bool   // 轻档特征弱化(包长填充 + 恒速整形)
+	obfs     bool   // 帧头无特征混淆
 	poolOn   bool
 	poolSize int
 	poolsMu  sync.Mutex
@@ -59,6 +60,7 @@ func (d *elyraxDialer) Init(md mdata.Metadata) (err error) {
 		d.wsMode = ""
 	}
 	d.shape = mdutil.GetBool(md, "elyrax.shape")
+	d.obfs = mdutil.GetBool(md, "elyrax.obfs")
 	secretHex := strings.TrimSpace(mdutil.GetString(md, codec.MetadataSecretKey))
 	if secretHex == "" {
 		return errors.New("elyrax: missing metadata " + codec.MetadataSecretKey)
@@ -141,6 +143,9 @@ func (d *elyraxDialer) dialQUIC(ctx context.Context, addr string, options dialer
 	if d.shape {
 		conn.EnableShaping(codec.DefaultPadInterval)
 	}
+	if d.obfs {
+		conn.EnableObfs()
+	}
 	return conn, nil
 }
 
@@ -152,6 +157,9 @@ func (d *elyraxDialer) dialWS(ctx context.Context, addr string, options dialer.D
 	}
 	if d.shape {
 		conn.EnableShaping(codec.DefaultPadInterval)
+	}
+	if d.obfs {
+		conn.EnableObfs()
 	}
 	return conn, nil
 }
@@ -171,6 +179,9 @@ func (d *elyraxDialer) finishHandshake(raw net.Conn, token []byte) (net.Conn, er
 	}
 	if d.shape {
 		conn.EnableShaping(codec.DefaultPadInterval)
+	}
+	if d.obfs {
+		conn.EnableObfs()
 	}
 	return conn, nil
 }

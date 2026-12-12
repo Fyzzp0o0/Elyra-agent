@@ -43,6 +43,7 @@ type elyraxListener struct {
 	useQUIC bool
 	wsMode  string // "ws" | "wss" | ""
 	shape   bool
+	obfs    bool
 	ln      net.Listener
 	quicSrv *codec.QUICServer
 	accCh   chan net.Conn
@@ -61,6 +62,7 @@ func (l *elyraxListener) Init(md mdata.Metadata) (err error) {
 		l.wsMode = ""
 	}
 	l.shape = mdutil.GetBool(md, "elyrax.shape")
+	l.obfs = mdutil.GetBool(md, "elyrax.obfs")
 	secretHex := strings.TrimSpace(mdutil.GetString(md, codec.MetadataSecretKey))
 	if secretHex == "" {
 		return errors.New("elyrax: missing metadata " + codec.MetadataSecretKey)
@@ -198,6 +200,9 @@ func (l *elyraxListener) handshakeAndDeliver(raw net.Conn) {
 	}
 	if l.shape {
 		conn.EnableShaping(codec.DefaultPadInterval)
+	}
+	if l.obfs {
+		conn.EnableObfs()
 	}
 	// 带内逐跳状态:每跳定期向上游报告本跳流量与 RTT。
 	conn.StartStatusLoop(codec.DefaultStatusInterval)
