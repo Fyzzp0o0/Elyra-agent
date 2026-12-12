@@ -58,7 +58,7 @@ func quicServerTLS() (*tls.Config, error) {
 // ElyraX handshake on it. The returned conn is the elyrax-framed
 // stream; closing it closes the underlying QUIC connection.
 func DialQUIC(ctx context.Context, addr string, secret []byte, route string) (*Conn, error) {
-	conn, err := quic.DialAddr(ctx, addr, quicClientTLS(), nil)
+	conn, err := quic.DialAddr(ctx, addr, quicClientTLS(), &quic.Config{EnableDatagrams: true})
 	if err != nil {
 		return nil, err
 	}
@@ -75,6 +75,7 @@ func DialQUIC(ctx context.Context, addr string, secret []byte, route string) (*C
 		return nil, err
 	}
 	_ = sc.SetDeadline(time.Time{})
+	go c.probeDropWindowAsync()
 	return c, nil
 }
 
@@ -109,7 +110,7 @@ func ServeQUIC(pc net.PacketConn, deliver func(net.Conn)) (*QUICServer, error) {
 	if err != nil {
 		return nil, err
 	}
-	ln, err := quic.Listen(pc, tlsCfg, nil)
+	ln, err := quic.Listen(pc, tlsCfg, &quic.Config{EnableDatagrams: true})
 	if err != nil {
 		return nil, err
 	}

@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"sync"
 	"time"
@@ -51,6 +52,10 @@ type Conn struct {
 	writeMu   sync.Mutex
 	rtt       time.Duration
 	probeLoss int
+
+	// 掉包窗口探测结果(发起端测得,应答端由上报帧同步)。
+	dropWindow    [2]int
+	hasDropWindow bool
 
 	shape *shaper
 }
@@ -120,7 +125,11 @@ func NewConn(raw net.Conn, secret []byte, route string, payload []byte) (*Conn, 
 		raw.Close()
 		return nil, err
 	}
-	return &Conn{Conn: raw, sess: sess, Route: route, Token: initToken}, nil
+	c := &Conn{Conn: raw, sess: sess, Route: route, Token: initToken}
+	if dc, ok := raw.(datagramCarrier); ok {
+		c.startWinEcho(dc)
+	}
+	return c, nil
 }
 
 // DialElyraX performs the initiator side of the handshake over an already
@@ -203,6 +212,19 @@ func (c *Conn) Read(p []byte) (int, error) {
 			}
 			c.probeLoss = 0
 			c.mu.Unlock()
+			continue
+		case FrameWinReport:
+			if len(plain) >= 5 {
+				c.mu.Lock()
+				c.dropWindow = [2]int{
+					int(binary.BigEndian.Uint16(plain[1:3])),
+					int(binary.BigEndian.Uint16(plain[3:5])),
+				}
+				c.hasDropWindow = true
+				c.mu.Unlock()
+				log.Printf("elyrax: 对端检测到 UDP 掉包窗口 [%d,%d] 字节(载荷):此路径 QUIC 包长受限",
+					c.dropWindow[0], c.dropWindow[1])
+			}
 			continue
 		default:
 			c.buf = append([]byte{}, plain[1:]...)
