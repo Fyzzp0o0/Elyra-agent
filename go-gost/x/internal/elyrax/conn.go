@@ -385,8 +385,12 @@ func (c *Conn) isClosed() bool {
 	return c.closed
 }
 
-// RTT 返回最近一次探测帧测量的往返延迟(0 = 未测量)。
+// RTT 返回连接的实时往返延迟:Linux 上优先读内核 TCP 平滑
+// RTT(TCP_INFO,无需探测),否则回退最近一次探测帧测量(0=未知)。
 func (c *Conn) RTT() time.Duration {
+	if rtt, ok := tcpInfoRTT(c.Conn); ok && rtt > 0 {
+		return rtt
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.rtt
