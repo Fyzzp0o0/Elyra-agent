@@ -100,7 +100,15 @@ func (c *Conn) handleStatusFrame(plain []byte) {
 
 	log.Printf("elyrax: 链路逐跳状态 hop=%d sent=%d recv=%d rtt=%dms",
 		st.Hop, st.Sent, st.Recv, st.RTTMs)
-	RecordHopTelemetry(c.Route, st.Hop, c.connID, st.Sent, st.Recv, st.RTTMs)
+	originAddr := ""
+	if ra := c.RemoteAddr(); ra != nil {
+		if h, _, err := net.SplitHostPort(ra.String()); err == nil {
+			originAddr = h
+		} else {
+			originAddr = ra.String()
+		}
+	}
+	RecordHopTelemetry(c.Route, st.Hop, c.connID, st.Sent, st.Recv, st.RTTMs, originAddr)
 
 	if up != nil {
 		// hop+1 后沿上游继续转发

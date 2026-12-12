@@ -22,6 +22,9 @@ type TelemetryItem struct {
 	Sent uint64 `json:"sent,omitempty"`
 	Recv uint64 `json:"recv,omitempty"`
 	RTT  uint64 `json:"rtt,omitempty"`
+	// OriginAddr 是状态来源机器的地址(接收侧连接的远端地址),
+	// 面板据此把状态归到链路上的具体机器。
+	OriginAddr string `json:"originAddr,omitempty"`
 }
 
 const telemetryMaxPerRoute = 32
@@ -36,13 +39,15 @@ func RecordTelemetry(route, kind, msg string) {
 	recordTelemetry(TelemetryItem{Route: route, Kind: kind, Msg: msg, Time: time.Now().UnixMilli()})
 }
 
-// RecordHopTelemetry 记录结构化逐跳状态。
-func RecordHopTelemetry(route string, hop int, cid uint32, sent, recv, rtt uint64) {
+// RecordHopTelemetry 记录结构化逐跳状态。originAddr = 状态来源
+// 机器的地址(接收侧连接的远端),面板用于归到具体机器。
+func RecordHopTelemetry(route string, hop int, cid uint32, sent, recv, rtt uint64, originAddr string) {
 	item := TelemetryItem{
 		Route: route, Kind: "hop-status",
 		Msg:  fmt.Sprintf("hop=%d sent=%d recv=%d rtt=%dms", hop, sent, recv, rtt),
 		Time: time.Now().UnixMilli(),
 		Hop:  hop, CID: cid, Sent: sent, Recv: recv, RTT: rtt,
+		OriginAddr: originAddr,
 	}
 	recordTelemetry(item)
 }
