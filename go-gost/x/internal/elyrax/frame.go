@@ -65,6 +65,17 @@ func newSession(sendKey, recvKey [keySize]byte) *Session {
 
 // Seal encrypts one frame. Rekey happens before sealing when the byte
 // budget or the idle timer demands it.
+// Counters 返回本会话两个方向已处理的明文字节数(状态帧用)。
+func (s *Session) Counters() (sent, recv uint64) {
+	s.sendMu.Lock()
+	sent = s.sentBytes
+	s.sendMu.Unlock()
+	s.recvMu.Lock()
+	recv = s.recvBytes
+	s.recvMu.Unlock()
+	return
+}
+
 func (s *Session) Seal(plaintext []byte) []byte {
 	s.sendMu.Lock()
 	defer s.sendMu.Unlock()

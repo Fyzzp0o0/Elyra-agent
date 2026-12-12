@@ -199,6 +199,8 @@ func (l *elyraxListener) handshakeAndDeliver(raw net.Conn) {
 	if l.shape {
 		conn.EnableShaping(codec.DefaultPadInterval)
 	}
+	// 带内逐跳状态:每跳定期向上游报告本跳流量与 RTT。
+	conn.StartStatusLoop(codec.DefaultStatusInterval)
 	// 单路传输:接受即交付,无配对等待
 	l.deliver(conn)
 }

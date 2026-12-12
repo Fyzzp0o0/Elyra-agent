@@ -57,6 +57,9 @@ type Conn struct {
 	dropWindow    [2]int
 	hasDropWindow bool
 
+	// 带内逐跳状态(见 status.go)。
+	status statusState
+
 	shape *shaper
 }
 
@@ -213,6 +216,9 @@ func (c *Conn) Read(p []byte) (int, error) {
 			c.probeLoss = 0
 			c.mu.Unlock()
 			continue
+		case FrameStatus:
+			c.handleStatusFrame(plain)
+			continue
 		case FrameWinReport:
 			if len(plain) >= 5 {
 				c.mu.Lock()
@@ -339,7 +345,21 @@ func (c *Conn) Close() error {
 	return c.Conn.Close()
 }
 
-func (c *Conn) SetDeadline(t time.Time) error      { return c.Conn.SetDeadline(t) }
+func (c *Conn) SetDeadline(t time.Time) error { return c.Conn.SetDeadline(t) }
+
+// isClosed 报告连接是否已关闭(状态循环退出用)。
+func (c *Conn) isClosed() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closed
+}
+
+// RTT 返回最近一次探测帧测量的往返延迟(0 = 未测量)。
+func (c *Conn) RTT() time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.rtt
+}
 func (c *Conn) SetReadDeadline(t time.Time) error  { return c.Conn.SetReadDeadline(t) }
 func (c *Conn) SetWriteDeadline(t time.Time) error { return c.Conn.SetWriteDeadline(t) }
 

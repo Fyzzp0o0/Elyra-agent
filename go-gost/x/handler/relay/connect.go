@@ -25,7 +25,7 @@ import (
 	xrecorder "github.com/go-gost/x/recorder"
 )
 
-func (h *relayHandler) handleConnect(ctx context.Context, conn net.Conn, network, address string, ro *xrecorder.HandlerRecorderObject, log logger.Logger) (err error) {
+func (h *relayHandler) handleConnect(ctx context.Context, conn, rawConn net.Conn, network, address string, ro *xrecorder.HandlerRecorderObject, log logger.Logger) (err error) {
 	if network == "unix" || network == "serial" {
 		if host, _, _ := net.SplitHostPort(address); host != "" {
 			address = host
@@ -113,6 +113,12 @@ func (h *relayHandler) handleConnect(ctx context.Context, conn net.Conn, network
 		return err
 	}
 	defer cc.Close()
+
+	// 带内逐跳状态:下游连接(如 elyrax)把收到的状态帧逐跳转发到
+	// 上游原始连接;接口探测,非支持连接自动忽略。
+	if fw, ok := cc.(interface{ ForwardStatusTo(net.Conn) }); ok {
+		fw.ForwardStatusTo(rawConn)
+	}
 
 	if h.md.noDelay {
 		if _, err := resp.WriteTo(conn); err != nil {
