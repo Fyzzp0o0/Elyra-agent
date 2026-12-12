@@ -297,3 +297,19 @@ func TestCollectSystemInfoReportsCapacity(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildAgentRestartScriptKillsOrphan(t *testing.T) {
+	script := buildAgentRestartScript("/tmp/x.new", "/etc/elyra-agent/elyra-agent")
+	if !strings.Contains(script, "pkill -x 'elyra-agent'") {
+		t.Fatalf("restart script missing orphan kill: %s", script)
+	}
+	// 顺序:stop → 补杀 → mv → start
+	stopIdx := strings.Index(script, "systemctl stop elyra-agent")
+	killIdx := strings.Index(script, "pkill -x 'elyra-agent'")
+	mvIdx := strings.Index(script, "mv '/tmp/x.new' '/etc/elyra-agent/elyra-agent'")
+	startIdx := strings.Index(script, "systemctl start elyra-agent")
+	if !(stopIdx >= 0 && killIdx > stopIdx && mvIdx > killIdx && startIdx > mvIdx) {
+		t.Fatalf("script ordering wrong: stop=%d kill=%d mv=%d start=%d\n%s",
+			stopIdx, killIdx, mvIdx, startIdx, script)
+	}
+}

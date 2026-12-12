@@ -1680,13 +1680,27 @@ func (w *WebSocketReporter) handleRollbackAgent(data interface{}) error {
 }
 
 func buildAgentRestartScript(tmpPath, binaryPath string) string {
+	// stop 之后显式按二进制名补杀一次:systemd 若因 fork 型单元跟踪
+	// 不到实际进程,stop 后旧进程仍持端口,新实例启动时端口被占而
+	// 跳过服务(生产多次复现的「孤儿进程」根因)。kill 后留 1s 让
+	// 端口释放。
 	return fmt.Sprintf(
-		"sleep 1 && %s && legacy_service='' && for service_file in /etc/systemd/system/gost.service /lib/systemd/system/gost.service /usr/lib/systemd/system/gost.service; do if [ -f \"$service_file\" ] && grep -Fq \"WorkingDirectory=/etc/gost\" \"$service_file\" && (grep -Fq \"ExecStart=/etc/gost/gost\" \"$service_file\" || (grep -Fq \"ExecStart=/usr/local/bin/gost\" \"$service_file\" && [ -f /etc/gost/config.json ] && [ -f /etc/gost/gost.json ])); then legacy_service=\"$service_file\"; break; fi; done && if [ -n \"$legacy_service\" ]; then (systemctl stop gost 2>/dev/null || true) && (systemctl disable gost 2>/dev/null || true) && rm -f /usr/local/bin/gost /etc/gost/gost \"$legacy_service\" && (systemctl daemon-reload 2>/dev/null || true); fi && mv %s %s && %s",
+		"sleep 1 && %s && %s && legacy_service='' && for service_file in /etc/systemd/system/gost.service /lib/systemd/system/gost.service /usr/lib/systemd/system/gost.service; do if [ -f \"$service_file\" ] && grep -Fq \"WorkingDirectory=/etc/gost\" \"$service_file\" && (grep -Fq \"ExecStart=/etc/gost/gost\" \"$service_file\" || (grep -Fq \"ExecStart=/usr/local/bin/gost\" \"$service_file\" && [ -f /etc/gost/config.json ] && [ -f /etc/gost/gost.json ])); then legacy_service=\"$service_file\"; break; fi; done && if [ -n \"$legacy_service\" ]; then (systemctl stop gost 2>/dev/null || true) && (systemctl disable gost 2>/dev/null || true) && rm -f /usr/local/bin/gost /etc/gost/gost \"$legacy_service\" && (systemctl daemon-reload 2>/dev/null || true); fi && mv %s %s && %s",
 		agentServiceCommand(binaryPath, "stop"),
+		agentKillCommand(binaryPath),
 		tuneShellQuote(tmpPath),
 		tuneShellQuote(binaryPath),
 		agentServiceCommand(binaryPath, "start"),
 	)
+}
+
+// agentKillCommand 按服务同名二进制补杀残留进程并等待端口释放。
+func agentKillCommand(binaryPath string) string {
+	name := filepath.Base(binaryPath)
+	if name == "" || name == "." || name == string(filepath.Separator) {
+		name = identity.AgentName
+	}
+	return "(pkill -x " + tuneShellQuote(name) + " 2>/dev/null || true) && sleep 1"
 }
 
 // Both native service managers use the name of the installed executable.
