@@ -4,8 +4,9 @@ package elyrax
 
 import (
 	"net"
-	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // tcpInfoRTT 从底层 TCP 连接读取内核平滑 RTT(实时,无需探测)。
@@ -18,10 +19,10 @@ func tcpInfoRTT(conn net.Conn) (time.Duration, bool) {
 	if err != nil {
 		return 0, false
 	}
-	var info syscall.TCPInfo
+	var info unix.TCPInfo
 	var serr error
 	if err := raw.Control(func(fd uintptr) {
-		serr = syscall.GetsockoptTCPInfo(int(fd), syscall.IPPROTO_TCP, &info)
+		serr = unix.GetsockoptTCPInfo(int(fd), unix.IPPROTO_TCP, unix.TCP_INFO, &info)
 	}); err != nil {
 		return 0, false
 	}
