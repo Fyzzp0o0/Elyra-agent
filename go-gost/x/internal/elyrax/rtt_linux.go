@@ -4,6 +4,7 @@ package elyrax
 
 import (
 	"net"
+	"syscall"
 	"time"
 	"unsafe"
 
@@ -13,11 +14,13 @@ import (
 // tcpInfoRTT 从底层 TCP 连接读取内核平滑 RTT(实时,无需探测)。
 // 用原始 getsockopt 而非版本敏感的高层封装,兼容各 x/sys 版本。
 func tcpInfoRTT(conn net.Conn) (time.Duration, bool) {
-	tc, ok := conn.(*net.TCPConn)
+	// 监听侧连接可能被限速包装(serverConn 透传 SyscallConn),
+	// 用 syscall.Conn 断言兼容原始 TCP 连接与包装层。
+	sc, ok := conn.(syscall.Conn)
 	if !ok {
 		return 0, false
 	}
-	raw, err := tc.SyscallConn()
+	raw, err := sc.SyscallConn()
 	if err != nil {
 		return 0, false
 	}
