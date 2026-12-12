@@ -23,7 +23,9 @@ const (
 
 // 周期与空闲回收阈值(变量便于测试缩短)。
 var (
-	poolHealthTick  = time.Minute
+	// 健康检查 30s 一轮:空闲池连接的逐跳状态帧靠这一轮的 Ping
+	// 读取消化,30s 节奏与面板 60s 存活判定匹配。
+	poolHealthTick  = 30 * time.Second
 	poolIdleTimeout = 10 * time.Minute
 )
 

@@ -4,16 +4,24 @@
 package elyrax
 
 import (
+	"fmt"
 	"sync"
 	"time"
 )
 
-// TelemetryItem 是一条遥测记录。
+// TelemetryItem 是一条遥测记录。hop-status 类携带结构化字段
+// (面板聚合用);Msg 保留给人读的日志/兜底。
 type TelemetryItem struct {
 	Route string `json:"route"`
 	Kind  string `json:"kind"` // drop-window | hop-status
 	Msg   string `json:"msg"`
 	Time  int64  `json:"time"`
+	// hop-status 结构化字段:
+	Hop  int    `json:"hop,omitempty"`
+	CID  uint32 `json:"cid,omitempty"`
+	Sent uint64 `json:"sent,omitempty"`
+	Recv uint64 `json:"recv,omitempty"`
+	RTT  uint64 `json:"rtt,omitempty"`
 }
 
 const telemetryMaxPerRoute = 32
@@ -25,17 +33,32 @@ var (
 
 // RecordTelemetry 记录一条遥测并裁剪到最近 32 条/route。
 func RecordTelemetry(route, kind, msg string) {
-	if route == "" {
+	recordTelemetry(TelemetryItem{Route: route, Kind: kind, Msg: msg, Time: time.Now().UnixMilli()})
+}
+
+// RecordHopTelemetry 记录结构化逐跳状态。
+func RecordHopTelemetry(route string, hop int, cid uint32, sent, recv, rtt uint64) {
+	item := TelemetryItem{
+		Route: route, Kind: "hop-status",
+		Msg:  fmt.Sprintf("hop=%d sent=%d recv=%d rtt=%dms", hop, sent, recv, rtt),
+		Time: time.Now().UnixMilli(),
+		Hop:  hop, CID: cid, Sent: sent, Recv: recv, RTT: rtt,
+	}
+	recordTelemetry(item)
+}
+
+func recordTelemetry(item TelemetryItem) {
+	if item.Route == "" {
 		return
 	}
 	telemetryMu.Lock()
 	defer telemetryMu.Unlock()
-	items := telemetryByRoute[route]
-	items = append(items, TelemetryItem{Route: route, Kind: kind, Msg: msg, Time: time.Now().UnixMilli()})
+	items := telemetryByRoute[item.Route]
+	items = append(items, item)
 	if len(items) > telemetryMaxPerRoute {
 		items = items[len(items)-telemetryMaxPerRoute:]
 	}
-	telemetryByRoute[route] = items
+	telemetryByRoute[item.Route] = items
 }
 
 // DrainTelemetry 取出并清空全部未上报的遥测(上报批次用)。

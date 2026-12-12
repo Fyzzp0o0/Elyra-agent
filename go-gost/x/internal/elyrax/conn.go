@@ -1,6 +1,7 @@
 package elyrax
 
 import (
+	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -59,6 +60,8 @@ type Conn struct {
 
 	// 带内逐跳状态(见 status.go)。
 	status statusState
+	// connID 标识连接(遥测聚合用)。
+	connID uint32
 
 	shape *shaper
 }
@@ -128,7 +131,7 @@ func NewConn(raw net.Conn, secret []byte, route string, payload []byte) (*Conn, 
 		raw.Close()
 		return nil, err
 	}
-	c := &Conn{Conn: raw, sess: sess, Route: route, Token: initToken}
+	c := &Conn{Conn: raw, sess: sess, Route: route, Token: initToken, connID: newConnID()}
 	if dc, ok := raw.(datagramCarrier); ok {
 		c.startWinEcho(dc)
 	}
@@ -175,7 +178,7 @@ func DialElyraX(raw net.Conn, secret []byte, route string, payload []byte) (*Con
 		raw.Close()
 		return nil, err
 	}
-	return &Conn{Conn: raw, sess: sess, Route: route}, nil
+	return &Conn{Conn: raw, sess: sess, Route: route, connID: newConnID()}, nil
 }
 
 // Read decrypts the next data frame (probe/reply frames are handled
@@ -194,48 +197,60 @@ func (c *Conn) Read(p []byte) (int, error) {
 		if len(plain) == 0 {
 			continue
 		}
-		switch plain[0] {
-		case FrameProbe:
-			reply := make([]byte, 9)
-			reply[0] = FrameReply
-			copy(reply[1:], plain[1:9])
-			_ = c.writeFrame(FrameReply, reply[1:])
-			continue
-		case FramePadded:
-			c.buf = append([]byte{}, unshapePayload(plain[1:])...)
-			continue
-		case FramePad:
-			continue // 空闲保持帧,丢弃
-		case FrameReply:
-			sent := int64(binary.BigEndian.Uint64(plain[1:9]))
-			rtt := time.Since(time.UnixMilli(sent))
-			c.mu.Lock()
-			if rtt > 0 && rtt < 10*time.Second {
-				c.rtt = (c.rtt + rtt) / 2
-			}
-			c.probeLoss = 0
-			c.mu.Unlock()
-			continue
-		case FrameStatus:
-			c.handleStatusFrame(plain)
-			continue
-		case FrameWinReport:
-			if len(plain) >= 5 {
-				c.mu.Lock()
-				c.dropWindow = [2]int{
-					int(binary.BigEndian.Uint16(plain[1:3])),
-					int(binary.BigEndian.Uint16(plain[3:5])),
-				}
-				c.hasDropWindow = true
-				c.mu.Unlock()
-				log.Printf("elyrax: 对端检测到 UDP 掉包窗口 [%d,%d] 字节(载荷):此路径 QUIC 包长受限",
-					c.dropWindow[0], c.dropWindow[1])
-				RecordTelemetry(c.Route, "drop-window", fmt.Sprintf("peer detected window [%d,%d] payload bytes", c.dropWindow[0], c.dropWindow[1]))
+		if data, handled := c.handlePlain(plain); handled {
+			if len(data) > 0 {
+				c.buf = append([]byte{}, data...)
 			}
 			continue
-		default:
-			c.buf = append([]byte{}, plain[1:]...)
 		}
+		c.buf = append([]byte{}, plain[1:]...)
+	}
+}
+
+// handlePlain 分发一条解封后的帧:返回 (数据, true) 表示帧已内部
+// 消化(数据可入缓冲);返回 (nil, false) 表示数据帧由调用方处理。
+// Read 与 Ping 共用,保证空闲连接上也能处理状态/窗口上报帧。
+func (c *Conn) handlePlain(plain []byte) ([]byte, bool) {
+	switch plain[0] {
+	case FrameProbe:
+		reply := make([]byte, 9)
+		reply[0] = FrameReply
+		copy(reply[1:], plain[1:9])
+		_ = c.writeFrame(FrameReply, reply[1:])
+		return nil, true
+	case FramePadded:
+		return unshapePayload(plain[1:]), true
+	case FramePad:
+		return nil, true // 空闲保持帧,丢弃
+	case FrameReply:
+		sent := int64(binary.BigEndian.Uint64(plain[1:9]))
+		rtt := time.Since(time.UnixMilli(sent))
+		c.mu.Lock()
+		if rtt > 0 && rtt < 10*time.Second {
+			c.rtt = (c.rtt + rtt) / 2
+		}
+		c.probeLoss = 0
+		c.mu.Unlock()
+		return nil, true
+	case FrameStatus:
+		c.handleStatusFrame(plain)
+		return nil, true
+	case FrameWinReport:
+		if len(plain) >= 5 {
+			c.mu.Lock()
+			c.dropWindow = [2]int{
+				int(binary.BigEndian.Uint16(plain[1:3])),
+				int(binary.BigEndian.Uint16(plain[3:5])),
+			}
+			c.hasDropWindow = true
+			c.mu.Unlock()
+			log.Printf("elyrax: 对端检测到 UDP 掉包窗口 [%d,%d] 字节(载荷):此路径 QUIC 包长受限",
+				c.dropWindow[0], c.dropWindow[1])
+			RecordTelemetry(c.Route, "drop-window", fmt.Sprintf("peer detected window [%d,%d] payload bytes", c.dropWindow[0], c.dropWindow[1]))
+		}
+		return nil, true
+	default:
+		return nil, false // 数据帧
 	}
 }
 
@@ -314,7 +329,15 @@ func (c *Conn) Ping(timeout time.Duration) error {
 		if err != nil {
 			return err
 		}
-		if len(plain) == 0 || plain[0] != FrameReply {
+		if len(plain) == 0 {
+			continue
+		}
+		if plain[0] != FrameReply {
+			// 空闲/探测期间的其它帧(状态、窗口上报、填充)一并
+			// 处理,数据帧入缓冲等取用后再读。
+			if data, handled := c.handlePlain(plain); handled && len(data) > 0 {
+				c.buf = append([]byte{}, data...)
+			}
 			continue
 		}
 		replied := int64(binary.BigEndian.Uint64(plain[1:9]))
@@ -347,6 +370,13 @@ func (c *Conn) Close() error {
 }
 
 func (c *Conn) SetDeadline(t time.Time) error { return c.Conn.SetDeadline(t) }
+
+// newConnID 生成随机连接标识(遥测聚合用)。
+func newConnID() uint32 {
+	var b [4]byte
+	rand.Read(b[:])
+	return binary.LittleEndian.Uint32(b[:])
+}
 
 // isClosed 报告连接是否已关闭(状态循环退出用)。
 func (c *Conn) isClosed() bool {
