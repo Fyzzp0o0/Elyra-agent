@@ -29,3 +29,10 @@ go run .
 go test ./...
 go build .
 ```
+
+
+## 提交前门禁(2026-12)
+
+提交前必跑 `../scripts/ci-check.sh`(x 模块 + 主模块 vet/test/build
+全绿才允许 push);升级依赖后核对 go.mod 的 go 指令与 CI 的
+Go 版本一致(quic-go v0.59 曾因要求 go 1.26 而 CI 红)。
