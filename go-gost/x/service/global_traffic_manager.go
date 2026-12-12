@@ -202,7 +202,14 @@ func (m *GlobalTrafficManager) persistTraffic() error {
 			items = append(items, TrafficReportItem{N: name, U: up, D: down})
 		}
 	}
-	if len(items) == 0 && (m.spool.state.Pending != nil || (len(m.spool.state.Buffered) == 0 && len(m.spool.state.Retry) == 0)) {
+	// 遥测独立成批:即使没有流量条目,遥测也要及时带出
+	// (掉包窗口/逐跳状态属于实时状态,不等下一次流量)。
+	telemetry := []elyrax.TelemetryItem(nil)
+	if next := m.spool.state; next.Pending == nil {
+		telemetry = elyrax.DrainTelemetry()
+	}
+	if len(items) == 0 && len(telemetry) == 0 &&
+		(m.spool.state.Pending != nil || (len(m.spool.state.Buffered) == 0 && len(m.spool.state.Retry) == 0)) {
 		return nil
 	}
 
@@ -215,10 +222,7 @@ func (m *GlobalTrafficManager) persistTraffic() error {
 		} else {
 			items, next.Buffered = next.Buffered, nil
 		}
-		if len(items) > 0 {
-			// 附带 elyrax 连接级遥测(掉包窗口/逐跳状态);重试的
-			// 旧批次保留自己的遥测,不重复取用。
-			telemetry := elyrax.DrainTelemetry()
+		if len(items) > 0 || len(telemetry) > 0 {
 			pending := &trafficEnvelope{Stream: next.Stream, Sequence: next.Next, Items: items}
 			if len(telemetry) > 0 {
 				pending.Telemetry = telemetry
