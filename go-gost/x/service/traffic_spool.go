@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/go-gost/x/internal/elyrax"
 	"os"
 	"path/filepath"
 	"sort"
@@ -16,6 +17,9 @@ type trafficEnvelope struct {
 	Stream   string              `json:"stream"`
 	Sequence int64               `json:"sequence"`
 	Items    []TrafficReportItem `json:"items"`
+	// Telemetry 是 elyrax 连接级遥测(可选;重试时随批重发,
+	// 面板按内容幂等展示)。
+	Telemetry []elyrax.TelemetryItem `json:"telemetry,omitempty"`
 }
 type trafficSpoolState struct {
 	Stream   string                `json:"stream"`

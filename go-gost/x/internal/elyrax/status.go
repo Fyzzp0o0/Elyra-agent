@@ -5,6 +5,7 @@ package elyrax
 
 import (
 	"encoding/binary"
+	"fmt"
 	"log"
 	"net"
 	"sync"
@@ -98,8 +99,9 @@ func (c *Conn) handleStatusFrame(plain []byte) {
 	up := c.status.upstream
 	c.status.mu.Unlock()
 
-	log.Printf("elyrax: 链路逐跳状态 hop=%d sent=%d recv=%d rtt=%dms",
-		st.Hop, st.Sent, st.Recv, st.RTTMs)
+	msg := fmt.Sprintf("hop=%d sent=%d recv=%d rtt=%dms", st.Hop, st.Sent, st.Recv, st.RTTMs)
+	log.Printf("elyrax: 链路逐跳状态 %s", msg)
+	RecordTelemetry(c.Route, "hop-status", msg)
 
 	if up != nil {
 		// hop+1 后沿上游继续转发

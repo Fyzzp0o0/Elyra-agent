@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/go-gost/x/internal/elyrax"
 	"sync"
 	"time"
 
@@ -215,7 +216,14 @@ func (m *GlobalTrafficManager) persistTraffic() error {
 			items, next.Buffered = next.Buffered, nil
 		}
 		if len(items) > 0 {
-			next.Pending = &trafficEnvelope{Stream: next.Stream, Sequence: next.Next, Items: items}
+			// 附带 elyrax 连接级遥测(掉包窗口/逐跳状态);重试的
+			// 旧批次保留自己的遥测,不重复取用。
+			telemetry := elyrax.DrainTelemetry()
+			pending := &trafficEnvelope{Stream: next.Stream, Sequence: next.Next, Items: items}
+			if len(telemetry) > 0 {
+				pending.Telemetry = telemetry
+			}
+			next.Pending = pending
 		}
 	}
 	if err := m.spool.save(next); err != nil {

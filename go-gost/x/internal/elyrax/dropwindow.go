@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"log"
 	"time"
 )
@@ -182,9 +183,11 @@ func (c *Conn) probeDropWindowAsync() {
 		c.mu.Unlock()
 		log.Printf("elyrax: 检测到 UDP 掉包窗口 [%d,%d] 字节(载荷):此路径存在按包长过滤,建议切换 tcp/ws 传输",
 			low, high)
+		RecordTelemetry(c.Route, "drop-window", fmt.Sprintf("detected window [%d,%d] payload bytes; switch to tcp/ws recommended", low, high))
 		c.reportDropWindow(low, high)
 	default:
 		log.Printf("elyrax: 掉包窗口探测完成,未发现按包长过滤")
+		RecordTelemetry(c.Route, "drop-window", "clean (no size filtering detected)")
 	}
 }
 

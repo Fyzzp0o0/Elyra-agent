@@ -230,6 +230,7 @@ func (c *Conn) Read(p []byte) (int, error) {
 				c.mu.Unlock()
 				log.Printf("elyrax: 对端检测到 UDP 掉包窗口 [%d,%d] 字节(载荷):此路径 QUIC 包长受限",
 					c.dropWindow[0], c.dropWindow[1])
+				RecordTelemetry(c.Route, "drop-window", fmt.Sprintf("peer detected window [%d,%d] payload bytes", c.dropWindow[0], c.dropWindow[1]))
 			}
 			continue
 		default:
