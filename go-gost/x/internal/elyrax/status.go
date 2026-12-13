@@ -98,8 +98,8 @@ func (c *Conn) handleStatusFrame(plain []byte) {
 	up := c.status.upstream
 	c.status.mu.Unlock()
 
-	log.Printf("elyrax: 链路逐跳状态 hop=%d sent=%d recv=%d rtt=%dms",
-		st.Hop, st.Sent, st.Recv, st.RTTMs)
+	log.Printf("elyrax: 链路逐跳状态 hop=%d sent=%d recv=%d rtt=%dms [conn=%p route=%s]",
+		st.Hop, st.Sent, st.Recv, st.RTTMs, c, c.Route)
 	originAddr := ""
 	if ra := c.RemoteAddr(); ra != nil {
 		if h, _, err := net.SplitHostPort(ra.String()); err == nil {
