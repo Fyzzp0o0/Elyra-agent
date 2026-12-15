@@ -20,6 +20,9 @@ load_script() {
 
 test_version_precedence() (
   load_script install.sh
+  # 隔离宿主环境:release 工作流会把 VERSION=0.0.0-dev 注入所有 job,
+  # 优先级最高的 VERSION 必须先置空,才能验证 ELYRA_AGENT_VERSION 回退。
+  VERSION=""
   ELYRA_AGENT_VERSION=elyra
   [[ $(resolve_version) == elyra ]]
 )
