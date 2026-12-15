@@ -2,6 +2,7 @@
 
 | Agent 版本 | 面板版本 | 说明 |
 |---|---|---|
+| **agent-v5.17.0** | ≥ 5.12.25(升级命令需带 checksumUrl/signatureUrl) | 整改发布:修复 rekey×防重放窗口断链(1GiB/30min 轮换即断)、短探测/应答帧 panic、整形×超长写流损坏;未知帧类型显式拒绝+服务端握手 slowloris 防护+帧解析 fuzz;连接池失败退避上限/池回收/ws·quic 关池/竞态修复,QUIC 监听器 accept 自愈;install.sh 下载 SHA-256+Ed25519 验签(fail-closed)、事务式升级+失败自动回滚、架构报错退出、日志恢复 journal;带内升级验签 fail-closed+update-state.json 启动自愈回滚;Config.Validate/配置原子写/服务生命周期统一/Profiling 收紧 127.0.0.1 |
 | **agent-v5.16.0** | ≥ 5.12.25 | 借鉴 tsubasa 三项协议增强:QUIC 掉包窗口自动探测(0x06-0x08,窗口定位+对端同步+日志告警);带内逐跳状态帧(0x09,每跳流量/RTT 沿链上报);obfs 无特征模式(elyrax.obfs 帧头混淆) |
 | **agent-v5.15.0** | ≥ 5.12.25 | QUIC 全面替换 KCP;新增 WS/WSS 传输;仅TCP 优化(会话锁拆分+半关闭排空);池适配 tcp/ws/quic |
 | **agent-v5.14.2** | ≥ 5.12.22 | 修复帧长度字段 2 字节溢出(上行大包认证失败/测速上传挂):超长写入按 0xFFFE 拆分多帧 |
