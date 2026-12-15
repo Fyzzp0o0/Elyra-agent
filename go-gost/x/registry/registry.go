@@ -11,7 +11,6 @@ import (
 	"github.com/go-gost/core/chain"
 	"github.com/go-gost/core/hop"
 	"github.com/go-gost/core/hosts"
-	"github.com/go-gost/core/ingress"
 	"github.com/go-gost/core/limiter/conn"
 	"github.com/go-gost/core/limiter/rate"
 	"github.com/go-gost/core/limiter/traffic"
@@ -20,8 +19,6 @@ import (
 	"github.com/go-gost/core/recorder"
 	reg "github.com/go-gost/core/registry"
 	"github.com/go-gost/core/resolver"
-	"github.com/go-gost/core/router"
-	"github.com/go-gost/core/sd"
 	"github.com/go-gost/core/service"
 )
 
@@ -48,9 +45,6 @@ var (
 	connLimiterReg    reg.Registry[conn.ConnLimiter]       = new(connLimiterRegistry)
 	rateLimiterReg    reg.Registry[rate.RateLimiter]       = new(rateLimiterRegistry)
 
-	ingressReg  reg.Registry[ingress.Ingress]   = new(ingressRegistry)
-	routerReg   reg.Registry[router.Router]     = new(routerRegistry)
-	sdReg       reg.Registry[sd.SD]             = new(sdRegistry)
 	observerReg reg.Registry[observer.Observer] = new(observerRegistry)
 
 	loggerReg reg.Registry[logger.Logger] = new(loggerRegistry)
@@ -167,18 +161,6 @@ func ConnLimiterRegistry() reg.Registry[conn.ConnLimiter] {
 
 func RateLimiterRegistry() reg.Registry[rate.RateLimiter] {
 	return rateLimiterReg
-}
-
-func IngressRegistry() reg.Registry[ingress.Ingress] {
-	return ingressReg
-}
-
-func RouterRegistry() reg.Registry[router.Router] {
-	return routerReg
-}
-
-func SDRegistry() reg.Registry[sd.SD] {
-	return sdReg
 }
 
 func ObserverRegistry() reg.Registry[observer.Observer] {
