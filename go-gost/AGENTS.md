@@ -20,7 +20,7 @@ Forwarding agent (forked GOST v3). Uses local `x/` module via `replace github.co
 
 ## Anti-patterns
 
-- Don't edit `x/internal/util/grpc/proto/*.pb.go` (generated protobuf).
+- (removed 2026-12-16 cleanup: the `x/internal/util/grpc` protobuf package was deleted as a zero-import upstream remnant)
 
 ## Commands
 

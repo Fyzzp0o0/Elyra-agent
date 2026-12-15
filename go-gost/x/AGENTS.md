@@ -16,7 +16,7 @@ Local fork of `github.com/go-gost/x`. Standalone Go module, used by `go-gost/` v
 | `registry/` | Component registries (`Register{Type}(name, creator)`) |
 | `api/` | Gin management API + embedded swagger docs |
 | `limiter/` | Traffic/rate/conn limiters |
-| `internal/` | gRPC proto, net utils, sniffing, TLS |
+| `internal/` | net utils, sniffing, TLS(2026-12-16 清理:gRPC proto、dtls/pht/quic/ss/ssh/sshd/tap/tun/wt/icmp 零导入包已删) |
 
 ## Conventions
 
@@ -26,7 +26,7 @@ Local fork of `github.com/go-gost/x`. Standalone Go module, used by `go-gost/` v
 
 ## Anti-patterns
 
-- Don't edit `internal/util/grpc/proto/*.pb.go` or `*_grpc.pb.go` (generated).
+- (removed 2026-12-16 cleanup: the `internal/util/grpc` protobuf package was deleted as a zero-import upstream remnant)
 
 ## Commands
 

@@ -33,7 +33,7 @@ connector/
 - Each subdir implements `Connector` interface from GOST core.
 
 ## ANTI-PATTERNS
-- DO NOT EDIT generated protobuf in `go-gost/x/internal/util/grpc/proto/`.
+- (removed 2026-12-16 cleanup: generated protobuf package `go-gost/x/internal/util/grpc/proto/` deleted as zero-import remnant)
 
 ## COMMANDS
 ```bash
