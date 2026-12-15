@@ -21,12 +21,17 @@ import (
 const wsPath = "/elyrax"
 
 // DialWS 拨 ws/wss 并完成 ElyraX 握手。tlsMode:"wss" 时先套 TLS。
+// wss 分支也经 tls.Dialer.DialContext 绑定 ctx(此前 tls.DialWithDialer
+// 不感知 ctx,黑洞地址上 TCP 建连可挂到系统超时)。
 func DialWS(ctx context.Context, addr string, secret []byte, route, tlsMode string) (*Conn, error) {
 	var raw net.Conn
 	var err error
 	nd := &net.Dialer{}
 	if tlsMode == "wss" {
-		raw, err = tls.DialWithDialer(nd, "tcp", addr, &tls.Config{InsecureSkipVerify: true})
+		raw, err = (&tls.Dialer{
+			NetDialer: nd,
+			Config:    &tls.Config{InsecureSkipVerify: true},
+		}).DialContext(ctx, "tcp", addr)
 	} else {
 		raw, err = nd.DialContext(ctx, "tcp", addr)
 	}
@@ -58,6 +63,11 @@ func DialWS(ctx context.Context, addr string, secret []byte, route, tlsMode stri
 // 适配后的 net.Conn(尚未做 ElyraX 握手)。tlsMode:"wss" 时先做
 // TLS 服务端握手(自签名证书,与 QUIC 共用)。
 func UpgradeWS(raw net.Conn, tlsMode string) (net.Conn, error) {
+	// slowloris 防护:升级(TLS/ws)阶段设 deadline,tls.Conn 的
+	// Handshake 同样受底层 deadline 约束;升级完成后清除,后续
+	// ElyraX 握手由 NewConn 再设自己的 deadline。
+	_ = raw.SetDeadline(time.Now().Add(handshakeTimeout))
+	out := raw
 	if tlsMode == "wss" {
 		tlsCfg, err := quicServerTLS()
 		if err != nil {
@@ -69,13 +79,14 @@ func UpgradeWS(raw net.Conn, tlsMode string) (net.Conn, error) {
 			raw.Close()
 			return nil, err
 		}
-		raw = tlsConn
+		out = tlsConn
 	}
-	if _, err := ws.Upgrade(raw); err != nil {
-		raw.Close()
+	if _, err := ws.Upgrade(out); err != nil {
+		out.Close()
 		return nil, err
 	}
-	return newWSConn(raw, nil, tlsMode == "wss"), nil
+	_ = out.SetDeadline(time.Time{})
+	return newWSConn(out, nil, tlsMode == "wss"), nil
 }
 
 // wsStreamConn 把 ws 二进制帧流适配为 net.Conn。

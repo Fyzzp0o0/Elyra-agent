@@ -41,12 +41,14 @@ func TestAgentEnvBootstrapsDockerConfig(t *testing.T) {
 
 func TestAgentIdentityEnvPreservesSavedConfiguration(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
-	if err := os.WriteFile(path, []byte(`{"addr":"saved","secret":"saved-secret","http":8080,"tls":443,"socks":1080}`), 0o600); err != nil {
+	// http/tls/socks 与 addr 必须满足 Validate(0/1 开关 + host:port);
+	// 旧夹具值(端口数字、非 host:port 串)在新校验规则下属非法配置。
+	if err := os.WriteFile(path, []byte(`{"addr":"saved.example.com:6365","secret":"saved-secret","http":1,"tls":0,"socks":1}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("ELYRA_AGENT_ADDR", "legacy")
+	t.Setenv("ELYRA_AGENT_ADDR", "legacy.example.com:6365")
 	t.Setenv("ELYRA_AGENT_SECRET", "legacy-secret")
-	t.Setenv("ELYRA_AGENT_ADDR", "canonical")
+	t.Setenv("ELYRA_AGENT_ADDR", "canonical.example.com:6365")
 	t.Setenv("ELYRA_AGENT_SECRET", "canonical-secret")
 	if err := ApplyEnvConfig(path); err != nil {
 		t.Fatal(err)
@@ -56,7 +58,7 @@ func TestAgentIdentityEnvPreservesSavedConfiguration(t *testing.T) {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Addr != "canonical" || cfg.Secret != "canonical-secret" || cfg.Http != 8080 || cfg.Tls != 443 || cfg.Socks != 1080 {
+	if cfg.Addr != "canonical.example.com:6365" || cfg.Secret != "canonical-secret" || cfg.Http != 1 || cfg.Tls != 0 || cfg.Socks != 1 {
 		t.Fatalf("configuration = %+v", cfg)
 	}
 	t.Setenv("ELYRA_AGENT_ADDR", "")

@@ -58,6 +58,9 @@ ensure_download_url_initialized() {
   DOWNLOAD_URL="file://$TEST_DIR/agent"
 }
 check_and_install_tcpkill() { :; }
+# 校验逻辑(下载 .sha256/.sig + Ed25519 验签)由 test-install-scripts-proxy.sh
+# 的夹具用例覆盖;本集成测试聚焦真实 OpenRC 服务生命周期。
+verify_download() { return 0; }
 main
 EOF
 chmod +x "$TEST_DIR/install.sh"

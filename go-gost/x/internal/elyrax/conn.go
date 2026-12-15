@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/curve25519"
@@ -47,7 +48,7 @@ type Conn struct {
 	Route  string
 	Token  []byte // 32B 会话令牌(双传输配对)
 	buf    []byte // 解封后的读缓冲
-	closed bool
+	closed atomic.Bool
 
 	mu        sync.Mutex
 	writeMu   sync.Mutex
@@ -70,7 +71,27 @@ type Conn struct {
 // fingerprint, trivial framing).
 const payloadSize = 64
 
+// maxRouteLen 是握手载荷中路由标识的字节上限(载荷布局:
+// [1B version][4B BE 路由长度][路由 ≤27B][填充至 offset 32])。
+const maxRouteLen = 27
+
+// maxFramePayload 是单帧明文(帧类型字节 + 数据)上限:长度字段为
+// uint16,总长 ≤ 0xFFFF,因此明文上限为 0xFFFE。shapeWrite 先按
+// maxFramePayload-2 拆分输入再逐块填充,writeFrame 保证收到的都是
+// 已填充的 ≤ maxFramePayload 帧,绝不硬拆填充帧。
+const maxFramePayload = 0xFFFE
+
+// handshakeTimeout 是服务端握手(读 msg1 / ws 升级)的全局超时,
+// slowloris 防护:慢连接不能无限占住每连接一个 goroutine 与 fd。
+// 包内 var 供测试缩短(Go 测试默认包内串行,手动 save/restore 安全)。
+var handshakeTimeout = 10 * time.Second
+
 func BuildPayload(route string, token []byte) []byte {
+	// 超长 route 在入口(DialElyraX/NewConn)已被拒绝;此处兜底截断,
+	// 防止字节溢出到 token 区(offset 32)并保持长度字段与内容一致。
+	if len(route) > maxRouteLen {
+		route = route[:maxRouteLen]
+	}
 	p := make([]byte, payloadSize)
 	p[0] = 1 // version
 	binary.BigEndian.PutUint32(p[1:5], uint32(len(route)))
@@ -84,7 +105,7 @@ func parsePayload(p []byte) (route string, token []byte, err error) {
 		return "", nil, errors.New("elyrax: 载荷格式错误")
 	}
 	rlen := binary.BigEndian.Uint32(p[1:5])
-	if rlen > 27 || int(rlen)+5 > 32 {
+	if rlen > maxRouteLen || int(rlen)+5 > 32 {
 		return "", nil, errors.New("elyrax: 路由标识过长")
 	}
 	route = string(p[5 : 5+rlen])
@@ -95,6 +116,13 @@ func parsePayload(p []byte) (route string, token []byte, err error) {
 // NewConn upgrades an existing connection: read the first handshake
 // message, respond, and wrap both directions in AEAD frames.
 func NewConn(raw net.Conn, secret []byte, route string, payload []byte) (*Conn, error) {
+	if len(route) > maxRouteLen {
+		raw.Close()
+		return nil, fmt.Errorf("elyrax: 路由标识过长: %d 字节(上限 %d)", len(route), maxRouteLen)
+	}
+	// slowloris 防护:读 msg1 前设握手 deadline,全部成功后清除
+	// (QUIC 流与 ws 适配连接均支持 SetDeadline)。
+	_ = raw.SetDeadline(time.Now().Add(handshakeTimeout))
 	// 服务端(响应方);msg1 固定长度 = 32(e) + 48(静态密文) + 16+64(载荷密文)
 	msg1 := make([]byte, 32+48+16+payloadSize)
 	if _, err := readFull(raw, msg1); err != nil {
@@ -131,6 +159,7 @@ func NewConn(raw net.Conn, secret []byte, route string, payload []byte) (*Conn, 
 		raw.Close()
 		return nil, err
 	}
+	_ = raw.SetDeadline(time.Time{})
 	c := &Conn{Conn: raw, sess: sess, Route: route, Token: initToken, connID: newConnID()}
 	if dc, ok := raw.(datagramCarrier); ok {
 		c.startWinEcho(dc)
@@ -141,6 +170,10 @@ func NewConn(raw net.Conn, secret []byte, route string, payload []byte) (*Conn, 
 // DialElyraX performs the initiator side of the handshake over an already
 // connected transport and returns the wrapped Conn.
 func DialElyraX(raw net.Conn, secret []byte, route string, payload []byte) (*Conn, error) {
+	if len(route) > maxRouteLen {
+		raw.Close()
+		return nil, fmt.Errorf("elyrax: 路由标识过长: %d 字节(上限 %d)", len(route), maxRouteLen)
+	}
 	// 响应方静态公钥由共享 secret 派生
 	respStatic := RouteFromSecret(secret)
 	respPub, err := StaticPublic(respStatic)
@@ -197,7 +230,16 @@ func (c *Conn) Read(p []byte) (int, error) {
 		if len(plain) == 0 {
 			continue
 		}
-		if data, handled := c.handlePlain(plain); handled {
+		data, handled, herr := c.handlePlain(plain)
+		if herr != nil {
+			// D2/D5:协议错误(短探测帧、未知帧类型、损坏填充帧)——
+			// 记日志 + 遥测,关闭连接,错误返回给上层。
+			log.Printf("elyrax: 协议错误,关闭连接: %v [conn=%p route=%s]", herr, c, c.Route)
+			RecordTelemetry(c.Route, "protocol-error", herr.Error())
+			_ = c.Close()
+			return 0, herr
+		}
+		if handled {
 			if len(data) > 0 {
 				c.buf = append([]byte{}, data...)
 			}
@@ -207,22 +249,41 @@ func (c *Conn) Read(p []byte) (int, error) {
 	}
 }
 
-// handlePlain 分发一条解封后的帧:返回 (数据, true) 表示帧已内部
-// 消化(数据可入缓冲);返回 (nil, false) 表示数据帧由调用方处理。
+// handlePlain 分发一条解封后的帧:
+//   - (data, true, nil):帧已内部消化(data 可入缓冲);
+//   - (nil, false, nil):数据帧,由调用方处理;
+//   - err != nil:协议错误(空帧、短探测/应答帧、损坏的填充帧、未知
+//     帧类型),调用方必须记日志/遥测、关闭连接并把错误返回上层。
+//
 // Read 与 Ping 共用,保证空闲连接上也能处理状态/窗口上报帧。
-func (c *Conn) handlePlain(plain []byte) ([]byte, bool) {
+func (c *Conn) handlePlain(plain []byte) ([]byte, bool, error) {
+	if len(plain) == 0 {
+		return nil, true, errors.New("elyrax: 空帧(无帧类型字节)")
+	}
 	switch plain[0] {
+	case FrameData:
+		return nil, false, nil // 数据帧
 	case FrameProbe:
+		if len(plain) < 9 {
+			return nil, true, fmt.Errorf("elyrax: 探测帧过短(%d 字节,需要 ≥9)", len(plain))
+		}
 		reply := make([]byte, 9)
 		reply[0] = FrameReply
 		copy(reply[1:], plain[1:9])
 		_ = c.writeFrame(FrameReply, reply[1:])
-		return nil, true
+		return nil, true, nil
 	case FramePadded:
-		return unshapePayload(plain[1:]), true
+		data, err := unshapePayload(plain[1:])
+		if err != nil {
+			return nil, true, fmt.Errorf("elyrax: 填充数据帧损坏: %w", err)
+		}
+		return data, true, nil
 	case FramePad:
-		return nil, true // 空闲保持帧,丢弃
+		return nil, true, nil // 空闲保持帧,丢弃
 	case FrameReply:
+		if len(plain) < 9 {
+			return nil, true, fmt.Errorf("elyrax: 探测应答帧过短(%d 字节,需要 ≥9)", len(plain))
+		}
 		sent := int64(binary.BigEndian.Uint64(plain[1:9]))
 		rtt := time.Since(time.UnixMilli(sent))
 		c.mu.Lock()
@@ -231,10 +292,10 @@ func (c *Conn) handlePlain(plain []byte) ([]byte, bool) {
 		}
 		c.probeLoss = 0
 		c.mu.Unlock()
-		return nil, true
+		return nil, true, nil
 	case FrameStatus:
 		c.handleStatusFrame(plain)
-		return nil, true
+		return nil, true, nil
 	case FrameWinReport:
 		if len(plain) >= 5 {
 			c.mu.Lock()
@@ -248,9 +309,11 @@ func (c *Conn) handlePlain(plain []byte) ([]byte, bool) {
 				c.dropWindow[0], c.dropWindow[1])
 			RecordTelemetry(c.Route, "drop-window", fmt.Sprintf("peer detected window [%d,%d] payload bytes", c.dropWindow[0], c.dropWindow[1]))
 		}
-		return nil, true
+		return nil, true, nil
 	default:
-		return nil, false // 数据帧
+		// D5:未知帧类型(如 0x03,或误入流载体的 0x06/0x07)不再
+		// 静默透传,按协议错误显式拒绝。
+		return nil, true, fmt.Errorf("elyrax: 未知帧类型 0x%02x", plain[0])
 	}
 }
 
@@ -263,9 +326,9 @@ func (c *Conn) readFrame() ([]byte, error) {
 	// 帧体(否则读到的长度是密文,帧边界错乱)。
 	c.sess.UnmaskHeader(header[:10])
 	plainLen := int(binary.LittleEndian.Uint16(header[8:10]))
-	if plainLen > 64*1024 {
-		return nil, errors.New("elyrax: 帧过大")
-	}
+	// 长度字段为 uint16,plainLen ≤ 0xFFFF(65535)恒成立,旧版
+	// >64KB 检查是死代码。长度 0 的帧(无明文)合法,由 Open/Read
+	// 按其语义处理。
 	body := make([]byte, plainLen+tagSize)
 	if _, err := readFull(c.Conn, body); err != nil {
 		return nil, err
@@ -292,7 +355,6 @@ func (c *Conn) writeFrame(typ byte, p []byte) error {
 	// 独立帧,每帧各占一个计数器,接收方逐帧解密,流字节不变。
 	// 长度字段记录的是「帧类型字节 + 明文」的总长,上限 0xFFFF;
 	// 因此明文上限为 0xFFFE,否则 1+len 溢出截断。
-	const maxFramePayload = 0xFFFE
 	for len(p) > maxFramePayload {
 		frame := make([]byte, 1, 1+maxFramePayload)
 		frame[0] = typ
@@ -338,10 +400,24 @@ func (c *Conn) Ping(timeout time.Duration) error {
 		if plain[0] != FrameReply {
 			// 空闲/探测期间的其它帧(状态、窗口上报、填充)一并
 			// 处理,数据帧入缓冲等取用后再读。
-			if data, handled := c.handlePlain(plain); handled && len(data) > 0 {
+			data, handled, herr := c.handlePlain(plain)
+			if herr != nil {
+				log.Printf("elyrax: 协议错误,关闭连接: %v [conn=%p route=%s]", herr, c, c.Route)
+				RecordTelemetry(c.Route, "protocol-error", herr.Error())
+				_ = c.Close()
+				return herr
+			}
+			if handled && len(data) > 0 {
 				c.buf = append([]byte{}, data...)
 			}
 			continue
+		}
+		if len(plain) < 9 {
+			err := fmt.Errorf("elyrax: 探测应答帧过短(%d 字节,需要 ≥9)", len(plain))
+			log.Printf("elyrax: 协议错误,关闭连接: %v [conn=%p route=%s]", err, c, c.Route)
+			RecordTelemetry(c.Route, "protocol-error", err.Error())
+			_ = c.Close()
+			return err
 		}
 		replied := int64(binary.BigEndian.Uint64(plain[1:9]))
 		if replied == ts {
@@ -362,10 +438,9 @@ func (c *Conn) writeAll(b []byte) error {
 }
 
 func (c *Conn) Close() error {
-	if c.closed {
+	if c.closed.Swap(true) {
 		return nil
 	}
-	c.closed = true
 	if c.shape != nil {
 		c.shape.stop()
 	}
@@ -383,9 +458,7 @@ func newConnID() uint32 {
 
 // isClosed 报告连接是否已关闭(状态循环退出用)。
 func (c *Conn) isClosed() bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.closed
+	return c.closed.Load()
 }
 
 // RTT 返回连接的实时往返延迟:Linux 上优先读内核 TCP 平滑

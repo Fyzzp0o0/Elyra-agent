@@ -121,12 +121,16 @@ func (s *Session) Open(frame []byte) ([]byte, error) {
 	}
 	s.recvMu.Lock()
 	defer s.recvMu.Unlock()
+	// D1:先判定轮换再查防重放窗口。轮换边界帧本身已在发送方的新
+	// 密钥下密封(发送方在 Seal 前轮换),接收方必须在解密前完成
+	// 同一次轮换;rollKey 会同步重置接收窗口(新密钥 + 新计数器 =
+	// 全新 nonce 空间),新计数器从 0 开始,旧窗口的高水位不再影响。
+	if s.recvBytes >= RekeyBytes || time.Since(s.lastRecv) > IdleRekeyAfter {
+		s.rollKey(false)
+	}
 	counter := binary.LittleEndian.Uint64(frame[:8])
 	if !s.recvWindow.check(counter) {
 		return nil, ErrReplay
-	}
-	if s.recvBytes >= RekeyBytes || time.Since(s.lastRecv) > IdleRekeyAfter {
-		s.rollKey(false)
 	}
 	plainLen := int(binary.LittleEndian.Uint16(frame[8:10]))
 	if len(frame) != 10+plainLen+tagSize {
@@ -169,6 +173,10 @@ func (s *Session) rollKey(send bool) {
 		s.recvCipher = newAEAD(s.recvKey)
 		s.recvCtr = 0
 		s.recvBytes = 0
+		// D1:轮换时接收方向防重放窗口同步重置。旧密钥下的帧在新
+		// 密钥下必然认证失败,无需保留窗口;若不重置,旧窗口高水位
+		// (≥1024)会把新密钥 epoch 的计数器 0..N 全部判为重放。
+		s.recvWindow = newReplayWindow()
 	}
 	_ = k2
 }

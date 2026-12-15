@@ -5,9 +5,11 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/http/pprof"
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -36,6 +38,10 @@ type program struct {
 	srvMetrics        service.Service
 	srvProfiling      *http.Server
 	profilingListener net.Listener
+
+	// serveWG tracks every goroutine p.run started: forwarding services,
+	// metrics and profiling. Stop waits for them (bounded) after unregistering.
+	serveWG sync.WaitGroup
 
 	cancel  context.CancelFunc
 	stopped bool
@@ -110,15 +116,19 @@ func (p *program) run(cfg *config.Config) (err error) {
 			p.stopRuntime()
 		}
 	}()
-	for _, svc := range registry.ServiceRegistry().GetAll() {
-		svc := svc
+	for name, svc := range registry.ServiceRegistry().GetAll() {
+		name, svc := name, svc
+		p.serveWG.Add(1)
 		go func() {
-			svc.Serve()
+			defer p.serveWG.Done()
+			if err := svc.Serve(); err != nil && !errors.Is(err, net.ErrClosed) {
+				logger.Default().Errorf("service %s serve error: %v", name, err)
+			}
 		}()
 	}
 
 	if p.srvMetrics != nil {
-		p.srvMetrics.Close()
+		shutdownService(p.srvMetrics)
 		p.srvMetrics = nil
 	}
 	if cfg.Metrics != nil && cfg.Metrics.Addr != "" {
@@ -131,7 +141,9 @@ func (p *program) run(cfg *config.Config) (err error) {
 
 		xmetrics.Enable(true)
 
+		p.serveWG.Add(1)
 		go func() {
+			defer p.serveWG.Done()
 			defer s.Close()
 
 			log := logger.Default().WithFields(map[string]any{"kind": "service", "service": "@metrics"})
@@ -144,7 +156,7 @@ func (p *program) run(cfg *config.Config) (err error) {
 	}
 
 	if p.srvProfiling != nil {
-		p.srvProfiling.Close()
+		shutdownHTTPServer(p.srvProfiling)
 		if p.profilingListener != nil {
 			p.profilingListener.Close()
 			p.profilingListener = nil
@@ -154,10 +166,14 @@ func (p *program) run(cfg *config.Config) (err error) {
 	if cfg.Profiling != nil {
 		addr := cfg.Profiling.Addr
 		if addr == "" {
-			addr = ":6060"
+			addr = "127.0.0.1:6060"
 		}
+		// 独立 mux:pprof 不再依赖 http.DefaultServeMux。
+		mux := http.NewServeMux()
+		mux.Handle("/debug/pprof/", pprof.Handler(""))
 		s := &http.Server{
-			Addr: addr,
+			Addr:    addr,
+			Handler: mux,
 		}
 		ln, err := net.Listen("tcp", addr)
 		if err != nil {
@@ -166,8 +182,10 @@ func (p *program) run(cfg *config.Config) (err error) {
 		p.srvProfiling = s
 		p.profilingListener = ln
 
+		p.serveWG.Add(1)
 		go func() {
-			defer s.Close()
+			defer p.serveWG.Done()
+			defer s.Close() // 幂等;真正的停止由 shutdownHTTPServer 完成
 
 			log := logger.Default().WithFields(map[string]any{"kind": "service", "service": "@profiling"})
 
@@ -190,12 +208,65 @@ func (p *program) Stop() error {
 		p.reporter.Stop()
 	}
 	kernel.Default().Shutdown()
+
 	unlock := config.LockMutation()
-	defer unlock()
 	p.stopped = true
 	p.stopRuntime()
+	unlock()
+
+	// Serve goroutine 在 Unregister/Close 之后才返回;在 mutation 锁外等待,
+	// 避免慢 handler 与命令队列的 mutation 锁互相卡死,然后再做最终流量落盘。
+	p.waitServes(10 * time.Second)
+
 	xservice.GetGlobalTrafficManager().Stop()
 	return nil
+}
+
+// waitServes waits (bounded by timeout) for every goroutine p.run started to
+// return. It never blocks forever: on timeout it logs and returns.
+func (p *program) waitServes(timeout time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		p.serveWG.Wait()
+	}()
+	select {
+	case <-done:
+		return
+	case <-time.After(timeout):
+		if l := logger.Default(); l != nil {
+			l.Errorf("timed out after %v waiting for services to stop", timeout)
+		}
+	}
+}
+
+// shutdownHTTPServer gracefully stops an HTTP server: in-flight requests get
+// up to 2s to finish before the server is force-closed.
+func shutdownHTTPServer(s *http.Server) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := s.Shutdown(ctx); err != nil {
+		// 未能按时排空,强制关闭所有连接。
+		_ = s.Close()
+	}
+}
+
+// shutdownService gracefully stops a service, preferring a
+// Shutdown(context.Context) implementation (http.Server style) and falling
+// back to Close.
+func shutdownService(svc service.Service) {
+	type gracefulShutdown interface {
+		Shutdown(context.Context) error
+	}
+	if gs, ok := svc.(gracefulShutdown); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := gs.Shutdown(ctx); err != nil {
+			_ = svc.Close()
+		}
+		return
+	}
+	_ = svc.Close()
 }
 
 func (p *program) stopRuntime() {
@@ -208,12 +279,12 @@ func (p *program) stopRuntime() {
 	}
 
 	if p.srvMetrics != nil {
-		p.srvMetrics.Close()
+		shutdownService(p.srvMetrics)
 		p.srvMetrics = nil
 		logger.Default().Debug("service @metrics shutdown")
 	}
 	if p.srvProfiling != nil {
-		p.srvProfiling.Close()
+		shutdownHTTPServer(p.srvProfiling)
 		if p.profilingListener != nil {
 			p.profilingListener.Close()
 			p.profilingListener = nil

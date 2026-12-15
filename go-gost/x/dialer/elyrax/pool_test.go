@@ -58,8 +58,9 @@ func TestDialerPoolMetadata(t *testing.T) {
 		{"开池默认大小", map[string]any{"elyrax.secret": secretHex, "elyrax.route": "r", "elyrax.pool": "on"}, true, 4},
 		{"开池指定大小", map[string]any{"elyrax.secret": secretHex, "elyrax.route": "r", "elyrax.pool": "on", "elyrax.pool.size": 8}, true, 8},
 		{"大小钳制", map[string]any{"elyrax.secret": secretHex, "elyrax.route": "r", "elyrax.pool": "on", "elyrax.pool.size": 64}, true, 16},
-		{"quic 允许池", map[string]any{"elyrax.secret": secretHex, "elyrax.route": "r", "elyrax.pool": "on", "quic": true}, true, 4},
-		{"ws 允许池", map[string]any{"elyrax.secret": secretHex, "elyrax.route": "r", "elyrax.pool": "on", "ws": "ws"}, true, 4},
+		{"quic 强制关池", map[string]any{"elyrax.secret": secretHex, "elyrax.route": "r", "elyrax.pool": "on", "quic": true}, false, 4},
+		{"ws 强制关池", map[string]any{"elyrax.secret": secretHex, "elyrax.route": "r", "elyrax.pool": "on", "ws": "ws"}, false, 4},
+		{"wss 强制关池", map[string]any{"elyrax.secret": secretHex, "elyrax.route": "r", "elyrax.pool": "on", "ws": "wss"}, false, 4},
 		{"整形忽略池", map[string]any{"elyrax.secret": secretHex, "elyrax.route": "r", "elyrax.pool": "on", "elyrax.shape": true}, false, 4},
 	}
 	for _, tc := range cases {
@@ -198,13 +199,13 @@ func TestDialerPoolBurstFallback(t *testing.T) {
 }
 
 // TestDialerPoolIdleReap verifies abandoned pools drain themselves after
-// the idle timeout (config replaced / dialer dropped).
+// the idle timeout (config replaced / dialer dropped) and are evicted
+// from the pools map. 参数经 dialer 实例字段注入(包级默认值不动,
+// 避免与后台 refillLoop 的数据竞争)。
 func TestDialerPoolIdleReap(t *testing.T) {
-	oldTick, oldIdle := poolHealthTick, poolIdleTimeout
-	poolHealthTick, poolIdleTimeout = 100*time.Millisecond, 500*time.Millisecond
-	defer func() { poolHealthTick, poolIdleTimeout = oldTick, oldIdle }()
-
 	_, d, addr, _ := newPoolHarness(t, 1)
+	d.poolHealthTick = 100 * time.Millisecond
+	d.poolIdleTimeout = 500 * time.Millisecond
 	if _, err := d.Dial(context.Background(), addr); err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +213,8 @@ func TestDialerPoolIdleReap(t *testing.T) {
 
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if poolLenTest(d, addr) == 0 {
+		if poolLenTest(d, addr) <= 0 {
+			// 排空后池被 evict:条目删除,poolLenTest 返回 -1。
 			return
 		}
 		time.Sleep(50 * time.Millisecond)

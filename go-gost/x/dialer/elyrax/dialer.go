@@ -46,10 +46,17 @@ type elyraxDialer struct {
 	obfs     bool   // 帧头无特征混淆
 	poolOn   bool
 	poolSize int
-	poolsMu  sync.Mutex
-	pools    map[string]*hopPool
-	logger   logger.Logger
-	options  dialer.Options
+	// 池周期/退避参数:Init 时从包级默认值初始化,后台 refillLoop
+	// 并发读取,测试经实例字段注入短值(勿改包级默认值)。
+	poolHealthTick    time.Duration
+	poolIdleTimeout   time.Duration
+	poolRefillWait    time.Duration
+	poolRefillMaxWait time.Duration
+	poolRefillMaxFail int
+	poolsMu           sync.Mutex
+	pools             map[string]*hopPool
+	logger            logger.Logger
+	options           dialer.Options
 }
 
 func (d *elyraxDialer) Init(md mdata.Metadata) (err error) {
@@ -82,7 +89,15 @@ func (d *elyraxDialer) Init(md mdata.Metadata) (err error) {
 	if d.poolSize > poolMaxSize {
 		d.poolSize = poolMaxSize
 	}
-	if d.shape {
+	// 周期与退避参数:包级默认值 → 实例字段(见 pool.go)。
+	d.poolHealthTick = poolDefaultHealthTick
+	d.poolIdleTimeout = poolDefaultIdleTimeout
+	d.poolRefillWait = poolDefaultRefillWait
+	d.poolRefillMaxWait = poolDefaultRefillMaxWait
+	d.poolRefillMaxFail = poolDefaultRefillMaxFail
+	// 池仅在纯 TCP 单路时生效:shape 整形、ws/wss 载体与 QUIC 单路
+	// 均强制关池(此前 ws/quic + pool 会预建无人取用的死池)。
+	if d.shape || d.wsMode != "" || d.useQUIC {
 		d.poolOn = false
 	}
 	d.pools = make(map[string]*hopPool)
@@ -95,7 +110,9 @@ func (d *elyraxDialer) Init(md mdata.Metadata) (err error) {
 	return nil
 }
 
-// Dial establishes a single-link tunnel connection (tcp or kcp).
+// Dial establishes a single-link tunnel connection. The transport is
+// selected by metadata: QUIC (quic=true), WebSocket (ws=ws|wss), or
+// plain TCP (default, optionally via the prebuilt pool).
 func (d *elyraxDialer) Dial(ctx context.Context, addr string, opts ...dialer.DialOption) (net.Conn, error) {
 	var options dialer.DialOptions
 	for _, opt := range opts {
@@ -107,7 +124,7 @@ func (d *elyraxDialer) Dial(ctx context.Context, addr string, opts ...dialer.Dia
 	if d.wsMode != "" {
 		return d.dialWS(ctx, addr, options)
 	}
-	if d.poolOn {
+	if d.poolEnabled() {
 		return d.dialWithPool(ctx, addr, options)
 	}
 	return d.dialTCP(ctx, addr, options)
@@ -149,8 +166,15 @@ func (d *elyraxDialer) dialQUIC(ctx context.Context, addr string, options dialer
 	return conn, nil
 }
 
-// dialWS 走 ws/wss 传输内胆(带池时同样复用)。
+// dialWS 走 ws/wss 传输内胆。DialWS 的 wss 分支(tls.DialWithDialer)
+// 与 ws 升级握手不感知 ctx:这里保证传入的 ctx 始终带 deadline(调用
+// 方未设时以 15s 兜底),把拨号总时长限定在 ctx 控制范围内。
 func (d *elyraxDialer) dialWS(ctx context.Context, addr string, options dialer.DialOptions) (net.Conn, error) {
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+	}
 	conn, err := codec.DialWS(ctx, addr, d.secret, d.route, d.wsMode)
 	if err != nil {
 		return nil, fmt.Errorf("elyrax: dial ws: %w", err)

@@ -4,6 +4,8 @@ import (
 	"crypto/ed25519"
 	"crypto/x509"
 	"encoding/pem"
+	"fmt"
+	"os"
 	"sync"
 )
 
@@ -19,7 +21,9 @@ var (
 	releasePubKey     ed25519.PublicKey
 )
 
-func releaseSigningPublicKey() ed25519.PublicKey {
+// releaseSigningPublicKey returns the baked-in release Ed25519 public key.
+// It is a var so tests can substitute a freshly generated key pair.
+var releaseSigningPublicKey = func() ed25519.PublicKey {
 	releasePubKeyOnce.Do(func() {
 		block, _ := pem.Decode([]byte(releaseSigningPublicKeyPEM))
 		if block == nil {
@@ -44,4 +48,30 @@ func verifyReleaseSignature(checksumBody, sigBody []byte) bool {
 		return false
 	}
 	return ed25519.Verify(pub, checksumBody, sigBody)
+}
+
+// VerifyReleaseFiles verifies that the Ed25519 signature in sigPath covers
+// the exact bytes of the checksum file at checksumPath, against the baked-in
+// release public key. Any failure (missing files, unreadable files, failed
+// signature verification) is returned as an error.
+//
+// This is the contract used by the main module's -verify-release-signature
+// flag and by install.sh fallback verification; the signature must not
+// change.
+func VerifyReleaseFiles(checksumPath, sigPath string) error {
+	checksumBody, err := os.ReadFile(checksumPath)
+	if err != nil {
+		return fmt.Errorf("读取校验和文件 %s 失败: %w", checksumPath, err)
+	}
+	sigBody, err := os.ReadFile(sigPath)
+	if err != nil {
+		return fmt.Errorf("读取签名文件 %s 失败: %w", sigPath, err)
+	}
+	if len(releaseSigningPublicKey()) == 0 {
+		return fmt.Errorf("发布物签名验证失败: 公钥解析失败")
+	}
+	if !verifyReleaseSignature(checksumBody, sigBody) {
+		return fmt.Errorf("发布物签名验证失败: 资产可能被篡改")
+	}
+	return nil
 }

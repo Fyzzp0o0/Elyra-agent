@@ -3,6 +3,7 @@ package elyrax
 import (
 	"crypto/rand"
 	"encoding/binary"
+	"fmt"
 	"math/big"
 	"sync"
 	"time"
@@ -45,6 +46,8 @@ func (c *Conn) EnableShaping(padInterval time.Duration) {
 }
 
 // shapePayload pads plaintext into a bucket with a length prefix.
+// 调用方(shapeWrite)保证输入 ≤ maxFramePayload-2,因此输出的填充帧
+// 恒 ≤ maxFramePayload,writeFrame 不会再拆分已填充的帧。
 func shapePayload(plaintext []byte) []byte {
 	target := padBuckets[len(padBuckets)-1]
 	for _, b := range padBuckets {
@@ -66,17 +69,22 @@ func shapePayload(plaintext []byte) []byte {
 	return out
 }
 
-// unshapePayload restores the original length.
-func unshapePayload(p []byte) []byte {
+// unshapePayload restores the original length. 长度字段(原长)大于
+// 剩余数据时是损坏帧(填充帧被硬拆/数据错位),返回错误而非静默透传。
+func unshapePayload(p []byte) ([]byte, error) {
 	if len(p) < 2 {
-		return p
+		return nil, fmt.Errorf("elyrax: 填充数据帧过短(%d 字节,需要 ≥2)", len(p))
 	}
 	n := int(binary.BigEndian.Uint16(p[:2]))
 	if n > len(p)-2 {
-		return p
+		return nil, fmt.Errorf("elyrax: 填充数据帧长度字段损坏: 声明 %d 字节,实际剩余 %d 字节", n, len(p)-2)
 	}
-	return p[2 : 2+n]
+	return p[2 : 2+n], nil
 }
+
+// shapedChunkMax 是单条填充帧能承载的最大原始数据量:
+// maxFramePayload - 2(2B 原长前缀)。
+const shapedChunkMax = maxFramePayload - 2
 
 func (c *Conn) shapeWrite(plaintext []byte) error {
 	if c.shape == nil || !c.shape.enabled {
@@ -85,6 +93,16 @@ func (c *Conn) shapeWrite(plaintext []byte) error {
 	c.shape.mu.Lock()
 	c.shape.lastWrite = time.Now()
 	c.shape.mu.Unlock()
+	// D3:先按 shapedChunkMax 拆分输入,再逐块独立填充成帧。保证
+	// writeFrame 收到的一定是已填充的 ≤ maxFramePayload 帧,绝不
+	// 硬拆填充帧(硬拆会把续片数据的前 2 字节误读为长度前缀,
+	// 造成流损坏与读侧挂死)。
+	for len(plaintext) > shapedChunkMax {
+		if err := c.writeFrame(FramePadded, shapePayload(plaintext[:shapedChunkMax])); err != nil {
+			return err
+		}
+		plaintext = plaintext[shapedChunkMax:]
+	}
 	return c.writeFrame(FramePadded, shapePayload(plaintext))
 }
 

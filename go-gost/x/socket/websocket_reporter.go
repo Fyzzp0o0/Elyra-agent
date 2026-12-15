@@ -263,6 +263,8 @@ func (w *WebSocketReporter) Start() {
 		defer w.workers.Done()
 		w.run()
 	}()
+	// 升级健康看门狗:处理 install.sh / 带内升级写入的 update-state.json。
+	startUpgradeWatchdog(w)
 }
 
 // Stop 停止WebSocket报告器
@@ -1462,6 +1464,38 @@ func (w *WebSocketReporter) sendUpgradeProgress(stage string, percent int, messa
 	w.sendResponse(response)
 }
 
+// upgradeHTTPClient is the shared HTTP client for upgrade downloads
+// (binary/checksum/signature); tests replace it with a client pointed at an
+// httptest server.
+var upgradeHTTPClient = &http.Client{Timeout: 30 * time.Second}
+
+// upgradeMaxDownloadSize caps the upgrade binary download at 128 MiB to keep
+// a malicious or misbehaving server from filling the disk; a var so tests
+// can lower the limit.
+var upgradeMaxDownloadSize int64 = 128 << 20
+
+// downloadUpgradeFile fetches a small verification asset (checksum or
+// signature) through the shared upgrade client and fails closed on any
+// HTTP error, non-200 status, read failure, or oversized body.
+func downloadUpgradeFile(rawURL string) ([]byte, error) {
+	resp, err := upgradeHTTPClient.Get(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP状态码: %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > 1<<20 {
+		return nil, fmt.Errorf("校验资产超过大小上限(1MiB)")
+	}
+	return body, nil
+}
+
 func (w *WebSocketReporter) handleUpgradeAgent(data interface{}) error {
 	jsonData, err := json.Marshal(data)
 	if err != nil {
@@ -1479,6 +1513,12 @@ func (w *WebSocketReporter) handleUpgradeAgent(data interface{}) error {
 	if strings.TrimSpace(req.DownloadURL) == "" {
 		return fmt.Errorf("下载地址不能为空")
 	}
+	if strings.TrimSpace(req.ChecksumURL) == "" {
+		return fmt.Errorf("校验和地址不能为空, 拒绝升级")
+	}
+	if strings.TrimSpace(req.SignatureURL) == "" {
+		return fmt.Errorf("签名地址不能为空, 拒绝升级")
+	}
 
 	// 替换架构占位符
 	downloadURL := strings.ReplaceAll(req.DownloadURL, "{ARCH}", runtime.GOARCH)
@@ -1489,11 +1529,11 @@ func (w *WebSocketReporter) handleUpgradeAgent(data interface{}) error {
 	fmt.Printf("📦 开始下载升级包: %s\n", downloadURL)
 
 	// 下载新版本二进制
-	binaryPath := identity.BinaryPath()
+	binaryPath := upgradeBinaryPath()
 	tmpPath := binaryPath + ".new"
 	backupPath := binaryPath + ".old"
 
-	resp, err := http.Get(downloadURL)
+	resp, err := upgradeHTTPClient.Get(downloadURL)
 	if err != nil {
 		return fmt.Errorf("下载升级包失败: %v", err)
 	}
@@ -1518,13 +1558,18 @@ func (w *WebSocketReporter) handleUpgradeAgent(data interface{}) error {
 	for {
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
+			downloaded += int64(n)
+			if downloaded > upgradeMaxDownloadSize {
+				outFile.Close()
+				os.Remove(tmpPath)
+				return fmt.Errorf("升级包超过大小上限 %d MiB, 拒绝升级", upgradeMaxDownloadSize/(1<<20))
+			}
 			if _, wErr := outFile.Write(buf[:n]); wErr != nil {
 				outFile.Close()
 				os.Remove(tmpPath)
 				return fmt.Errorf("写入升级包失败: %v", wErr)
 			}
 			hasher.Write(buf[:n])
-			downloaded += int64(n)
 			if totalSize > 0 {
 				percent := int(downloaded * 100 / totalSize)
 				if percent-lastPercent >= 10 {
@@ -1551,48 +1596,33 @@ func (w *WebSocketReporter) handleUpgradeAgent(data interface{}) error {
 
 	w.sendUpgradeProgress("downloading", 100, fmt.Sprintf("下载完成 (%d bytes)", downloaded))
 
-	// Checksum 校验
-	if checksumURL != "" {
-		w.sendUpgradeProgress("verifying", 0, "校验文件完整性...")
-		checksumResp, err := http.Get(checksumURL)
-		if err == nil {
-			defer checksumResp.Body.Close()
-			if checksumResp.StatusCode == http.StatusOK {
-				checksumBody, err := io.ReadAll(checksumResp.Body)
-				if err == nil {
-					// 格式: "<hash>  <filename>" 或 "<hash>"
-					expectedHash := strings.TrimSpace(strings.Split(string(checksumBody), " ")[0])
-					actualHash := hex.EncodeToString(hasher.Sum(nil))
-					if !strings.EqualFold(expectedHash, actualHash) {
-						os.Remove(tmpPath)
-						return fmt.Errorf("校验失败: 期望 %s, 实际 %s", expectedHash, actualHash)
-					}
-					fmt.Printf("✅ Checksum 校验通过: %s\n", actualHash)
-
-					// Ed25519 发布物验签(防篡改):签名覆盖校验和文件原文。
-					if signatureURL != "" {
-						sigResp, sErr := http.Get(signatureURL)
-						if sErr == nil {
-							sigBody, sErr := io.ReadAll(sigResp.Body)
-							sigResp.Body.Close()
-							if sErr == nil && len(sigBody) > 0 {
-								if !verifyReleaseSignature(checksumBody, sigBody) {
-									os.Remove(tmpPath)
-									return fmt.Errorf("发布物签名验证失败: 资产可能被篡改,已拒绝升级")
-								}
-								fmt.Println("✅ Ed25519 签名验证通过")
-							} else if sErr != nil {
-								fmt.Printf("⚠️ 签名下载失败: %v\n", sErr)
-							}
-						} else {
-							fmt.Printf("⚠️ 签名获取失败: %v\n", sErr)
-						}
-					}
-				}
-			}
-		}
-		w.sendUpgradeProgress("verifying", 100, "校验通过")
+	// Checksum 与 Ed25519 验签(fail-closed):任一环节缺失或失败都拒绝升级。
+	w.sendUpgradeProgress("verifying", 0, "校验文件完整性...")
+	checksumBody, err := downloadUpgradeFile(checksumURL)
+	if err != nil {
+		os.Remove(tmpPath)
+		return fmt.Errorf("下载校验和失败: %v", err)
 	}
+	// 格式: "<hash>  <filename>" 或 "<hash>"
+	expectedHash := strings.TrimSpace(strings.Split(string(checksumBody), " ")[0])
+	actualHash := hex.EncodeToString(hasher.Sum(nil))
+	if !strings.EqualFold(expectedHash, actualHash) {
+		os.Remove(tmpPath)
+		return fmt.Errorf("校验失败: 期望 %s, 实际 %s", expectedHash, actualHash)
+	}
+	fmt.Printf("✅ Checksum 校验通过: %s\n", actualHash)
+
+	sigBody, err := downloadUpgradeFile(signatureURL)
+	if err != nil {
+		os.Remove(tmpPath)
+		return fmt.Errorf("下载发布物签名失败: %v", err)
+	}
+	if !verifyReleaseSignature(checksumBody, sigBody) {
+		os.Remove(tmpPath)
+		return fmt.Errorf("发布物签名验证失败: 资产可能被篡改,已拒绝升级")
+	}
+	fmt.Println("✅ Ed25519 签名验证通过")
+	w.sendUpgradeProgress("verifying", 100, "校验通过")
 
 	if err := os.Chmod(tmpPath, 0755); err != nil {
 		os.Remove(tmpPath)
@@ -1610,12 +1640,27 @@ func (w *WebSocketReporter) handleUpgradeAgent(data interface{}) error {
 		}
 	}
 
+	// 校验全部通过且备份就绪:重启前记录健康检查状态。新进程的看门狗
+	// 在面板连接建立后置 complete,超时则自动回滚到 .old。
+	version := probeBinaryVersion(tmpPath)
+	if err := writeUpgradeState(upgradeState{
+		Schema:    upgradeStateSchema,
+		Version:   version,
+		Stage:     stagePendingHealth,
+		Attempts:  0,
+		UpdatedAt: time.Now().UTC().Format(time.RFC3339),
+	}); err != nil {
+		os.Remove(tmpPath)
+		return fmt.Errorf("写入升级状态失败: %v", err)
+	}
+
 	w.sendUpgradeProgress("installing", 80, "准备重启...")
 	fmt.Printf("✅ 升级包下载完成 (%d bytes), 准备重启...\n", downloaded)
 
-	if InContainer() {
-		if err := installAndRestartInContainer(tmpPath, binaryPath); err != nil {
+	if upgradeInContainer() {
+		if err := upgradeRestartInContainer(tmpPath, binaryPath); err != nil {
 			os.Remove(tmpPath)
+			_ = os.Remove(upgradeStatePath())
 			return err
 		}
 		w.sendUpgradeProgress("installing", 100, "重启中...")
@@ -1627,9 +1672,9 @@ func (w *WebSocketReporter) handleUpgradeAgent(data interface{}) error {
 	// 使用 systemd-run 在独立的 transient unit 中运行重启脚本，
 	// 避免 systemctl stop 杀死 flux_agent cgroup 内所有进程（包括此脚本自身）导致 mv 未执行。
 	script := buildAgentRestartScript(tmpPath, binaryPath)
-	cmd := agentRestartCommand(script)
-	if err := cmd.Start(); err != nil {
+	if err := upgradeLaunchRestartScript(script); err != nil {
 		os.Remove(tmpPath)
+		_ = os.Remove(upgradeStatePath())
 		return fmt.Errorf("启动重启脚本失败: %v", err)
 	}
 
@@ -1755,7 +1800,7 @@ func updateLocalConfigJSON(httpVal int, tlsVal int, socksVal int) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0644)
+	return writeFileAtomic(path, data, 0o600)
 }
 
 // sendResponse 发送响应消息到服务端
@@ -2632,7 +2677,7 @@ func persistConfigSecret(newSecret string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile("config.json", out, 0o600)
+	return writeFileAtomic("config.json", out, 0o600)
 }
 
 // handleRotateSecret applies a panel-issued secret rotation: persist the

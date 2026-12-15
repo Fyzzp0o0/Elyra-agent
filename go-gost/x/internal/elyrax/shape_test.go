@@ -3,6 +3,7 @@ package elyrax
 import (
 	"bytes"
 	"crypto/rand"
+	"fmt"
 	"net"
 	"testing"
 	"time"
@@ -65,9 +66,159 @@ func TestShapePayloadBuckets(t *testing.T) {
 		if len(shaped) < 2+size {
 			t.Fatalf("shaped too short for size %d: %d", size, len(shaped))
 		}
-		restored := unshapePayload(shaped)
-		if len(restored) != size {
-			t.Fatalf("size %d restored as %d", size, len(restored))
+		restored, err := unshapePayload(shaped)
+		if err != nil || len(restored) != size {
+			t.Fatalf("size %d restored as %d (err=%v)", size, len(restored), err)
 		}
 	}
+}
+
+// roundtrip 通过 client.Write 发送 payload,从 server 读回并逐字节
+// 比对(全程有 deadline 兜底,防挂死)。
+func roundtrip(t *testing.T, client, server *Conn, payload []byte) {
+	t.Helper()
+	if err := client.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		got := make([]byte, 0, len(payload))
+		buf := make([]byte, 32*1024)
+		for len(got) < len(payload) {
+			n, err := server.Read(buf)
+			if err != nil {
+				done <- fmt.Errorf("read: %w", err)
+				return
+			}
+			got = append(got, buf[:n]...)
+		}
+		if !bytes.Equal(got[:len(payload)], payload) {
+			done <- fmt.Errorf("payload mismatch: got %d bytes, want %d", len(got), len(payload))
+			return
+		}
+		done <- nil
+	}()
+	if _, err := client.Write(payload); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(12 * time.Second):
+		t.Fatal("roundtrip 挂死")
+	}
+}
+
+// 回归 D3:shape=true + 单次超长写(65551B,与生产 relay 合并写同
+// 量级)往返字节一致,不挂死、不损坏。
+func TestShapeOversizeWriteIntegrity(t *testing.T) {
+	i, r := testSessions(t)
+	c1, c2 := net.Pipe()
+	client := &Conn{Conn: c1, sess: i, Route: "rule-shape", connID: newConnID()}
+	server := &Conn{Conn: c2, sess: r, Route: "rule-shape", connID: newConnID()}
+	client.EnableShaping(100 * time.Millisecond)
+	t.Cleanup(func() {
+		_ = client.Close()
+		_ = server.Close()
+	})
+
+	payload := make([]byte, 65551)
+	for k := range payload {
+		payload[k] = byte(k % 251)
+	}
+	roundtrip(t, client, server, payload)
+}
+
+// 回归 D3:拆分边界 0xFFFD/0xFFFE/0xFFFF 逐一验证(shapedChunkMax
+// = 0xFFFC,三种大小分别跨 1/1/2 次拆分)。
+func TestShapeWriteAtSplitBoundary(t *testing.T) {
+	for _, size := range []int{0xFFFD, 0xFFFE, 0xFFFF} {
+		t.Run(fmt.Sprintf("size-%d", size), func(t *testing.T) {
+			i, r := testSessions(t)
+			c1, c2 := net.Pipe()
+			client := &Conn{Conn: c1, sess: i, Route: "rule-sb", connID: newConnID()}
+			server := &Conn{Conn: c2, sess: r, Route: "rule-sb", connID: newConnID()}
+			client.EnableShaping(10 * time.Millisecond)
+			t.Cleanup(func() {
+				_ = client.Close()
+				_ = server.Close()
+			})
+			payload := make([]byte, size)
+			for k := range payload {
+				payload[k] = byte(k)
+			}
+			roundtrip(t, client, server, payload)
+		})
+	}
+}
+
+// unshapePayload 对损坏长度字段(原长 > 剩余数据)返回错误而非
+// 静默透传。
+func TestUnshapeMalformedLength(t *testing.T) {
+	// 合法
+	got, err := unshapePayload([]byte{0x00, 0x03, 'a', 'b', 'c'})
+	if err != nil || string(got) != "abc" {
+		t.Fatalf("legal unshape = %q, %v", got, err)
+	}
+	// 声明长度 > 剩余数据
+	if _, err := unshapePayload([]byte{0x00, 0x05, 'a', 'b', 'c'}); err == nil {
+		t.Fatal("损坏长度字段应返回错误")
+	}
+	// 短于 2 字节
+	if _, err := unshapePayload([]byte{0x01}); err == nil {
+		t.Fatal("1 字节填充帧应返回错误")
+	}
+	if _, err := unshapePayload(nil); err == nil {
+		t.Fatal("空填充帧应返回错误")
+	}
+}
+
+// 组合回归:整形 × 密钥轮换(窗口非空 + 超长写)。
+func TestShapePlusRekey(t *testing.T) {
+	i, r := testSessions(t)
+	c1, c2 := net.Pipe()
+	client := &Conn{Conn: c1, sess: i, Route: "rule-sr", connID: newConnID()}
+	server := &Conn{Conn: c2, sess: r, Route: "rule-sr", connID: newConnID()}
+	client.EnableShaping(50 * time.Millisecond)
+	t.Cleanup(func() {
+		_ = client.Close()
+		_ = server.Close()
+	})
+	// 先整形往返,填充窗口
+	roundtrip(t, client, server, bytes.Repeat([]byte("a"), 3000))
+	for n := 0; n < 1100; n++ {
+		msg := bytes.Repeat([]byte{byte(n)}, 64)
+		roundtrip(t, client, server, msg)
+	}
+	// 推满字节预算触发双向轮换
+	i.sendMu.Lock()
+	i.sentBytes = RekeyBytes
+	i.sendMu.Unlock()
+	r.recvMu.Lock()
+	r.recvBytes = RekeyBytes
+	r.recvMu.Unlock()
+	// 轮换后继续整形超长写
+	roundtrip(t, client, server, bytes.Repeat([]byte("b"), 70000))
+}
+
+// 组合回归:整形 × obfs(帧头混淆与填充帧定界叠加,含超长写)。
+func TestShapePlusObfs(t *testing.T) {
+	i, r := testSessions(t)
+	i.EnableObfs()
+	r.EnableObfs()
+	c1, c2 := net.Pipe()
+	client := &Conn{Conn: c1, sess: i, Route: "rule-so", connID: newConnID()}
+	server := &Conn{Conn: c2, sess: r, Route: "rule-so", connID: newConnID()}
+	client.EnableShaping(50 * time.Millisecond)
+	t.Cleanup(func() {
+		_ = client.Close()
+		_ = server.Close()
+	})
+	roundtrip(t, client, server, bytes.Repeat([]byte("o"), 70000))
+	roundtrip(t, client, server, []byte("small"))
 }

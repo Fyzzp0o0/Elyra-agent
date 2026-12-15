@@ -4,7 +4,6 @@ import (
 	"flag"
 	"fmt"
 	"log"
-	_ "net/http/pprof"
 	"os"
 	"runtime"
 	"strings"
@@ -18,8 +17,10 @@ import (
 
 func parseFlags() {
 	var printVersion bool
+	var verifySig bool
 
 	flag.BoolVar(&printVersion, "V", false, "print version")
+	flag.BoolVar(&verifySig, "verify-release-signature", false, "verify release signature: <checksum file> <signature file>")
 	flag.Parse()
 
 	if printVersion {
@@ -27,6 +28,30 @@ func parseFlags() {
 			version, runtime.Version(), runtime.GOOS, runtime.GOARCH)
 		os.Exit(0)
 	}
+	if verifySig {
+		args := flag.Args()
+		if len(args) != 2 {
+			fmt.Fprintln(os.Stderr, "❌ -verify-release-signature 需要两个参数: <checksum 文件> <signature 文件>")
+			os.Exit(1)
+		}
+		os.Exit(runVerifyReleaseSignature(args[0], args[1]))
+	}
+}
+
+// verifyReleaseFiles 是 -verify-release-signature 的验证后端,契约:
+// github.com/go-gost/x/socket.VerifyReleaseFiles(checksumPath, sigPath string) error。
+// 用变量保存以便测试注入。
+var verifyReleaseFiles = socket.VerifyReleaseFiles
+
+// runVerifyReleaseSignature 执行发布签名校验并返回进程退出码:
+// 成功打印 ✅ 并返回 0,失败向 stderr 输出错误并返回 1。
+func runVerifyReleaseSignature(checksumPath, sigPath string) int {
+	if err := verifyReleaseFiles(checksumPath, sigPath); err != nil {
+		fmt.Fprintf(os.Stderr, "❌ release 签名校验失败: %v\n", err)
+		return 1
+	}
+	fmt.Println("✅ release signature verified")
+	return 0
 }
 
 func main() {

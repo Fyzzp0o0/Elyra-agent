@@ -72,6 +72,14 @@ jobs:
       - name: Test x module
         working-directory: ./go-gost/x
         run: go test -count=1 ./...
+      - name: Race test x module
+        working-directory: ./go-gost/x
+        run: go test -race -count=1 ./...
+      - name: Verify installer scripts
+        run: |
+          bash -n install.sh
+          bash test-install-scripts-proxy.sh
+          bash test-project-identity.sh
 
   build-gost:
     name: Build & Compress GOST Binary
@@ -184,6 +192,8 @@ jobs:
           sed -i -E "s|^REPO=\"[^\"]*\"|REPO=\"${REPO}\"|" ./artifacts/install.sh
           grep -q "^REPO=\"${REPO}\"" ./artifacts/install.sh
           sed -i "s|^PINNED_VERSION=\"\"|PINNED_VERSION=\"${VERSION}\"|" ./artifacts/install.sh
+          grep -q "^PINNED_VERSION=\"${VERSION}\"" ./artifacts/install.sh
+          bash -n ./artifacts/install.sh
 
       - name: Sign checksums (Ed25519)
         env:
