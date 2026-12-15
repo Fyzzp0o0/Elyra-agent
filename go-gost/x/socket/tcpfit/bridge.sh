@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# FLYX's noninteractive adapter. See README.md and LICENSE.
+# Elyra's noninteractive adapter. See README.md and LICENSE.
 source "$(dirname "$0")/tcpfit.sh"
 STATE_DIR="$1"; action="$2"; iface="$3"; peer="$4"; PEER_PORT="$5"; IP_FAMILY="$6"
 shift 6
@@ -17,7 +17,7 @@ case "$action" in
   sample)
     value=$(run_iperf "$peer" 10 "$1")
     [ -n "$value" ] || die "iperf3 测速失败：公共对端忙或不可达，请稍后重试" 2
-    printf 'FLYX_SAMPLE=%s\n' "$value"
+    printf 'ELYRA_SAMPLE=%s\n' "$value"
     ;;
   sweep)
     trap 'qdisc_restore' EXIT
@@ -27,7 +27,7 @@ case "$action" in
     # the captured queues, including when the upstream code calls die.
     qdisc_restore || exit 1
     if [ -f "$STATE_DIR/sweep.result" ]; then
-      sed 's/^/FLYX_SWEEP_/' "$STATE_DIR/sweep.result"
+      sed 's/^/ELYRA_SWEEP_/' "$STATE_DIR/sweep.result"
     fi
     exit "$rc"
     ;;
@@ -36,5 +36,5 @@ case "$action" in
     actual=$(tc_rate_mbit "$(tc class show dev "$iface")")
     [ "$actual" = "$1" ] || die "出向整形校验失败"
     ;;
-  *) die "未知 FLYX 调优操作" ;;
+  *) die "未知 ELYRA 调优操作" ;;
 esac

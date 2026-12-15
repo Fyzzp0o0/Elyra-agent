@@ -818,7 +818,10 @@ func (w *WebSocketReporter) handleReceivedMessage(messageType int, message []byt
 				return
 			}
 		}
-		// 先尝试解析是否是压缩消息
+		// 先尝试解析是否是压缩消息。
+		// 注:当前面板从不发送 compressed 信封(仅加密信封),此分支为休眠兼容
+		// 通道,保留以兼容任何曾发送 gzip 压缩命令的旧版面板(勿删,见治理
+		// 台账 CROSS-027/DEAD-020 的交叉核对结论)。
 		var compressedMsg struct {
 			Type       string          `json:"type"`
 			Compressed bool            `json:"compressed"`
