@@ -39,6 +39,9 @@ type TrafficReportItem struct {
 
 func SetHTTPReportURL(addr string, secret string) {
 	uploadURLs, configURLs := buildReportURLCandidates(addr, secret)
+	// 修复(CROSS-006):secret 同时经 X-Elyra-Secret 头携带(面板优先读头,
+	// query 兜底兼容旧面板),避免凭据长期留痕于访问日志。
+	httpReportSecret = secret
 	if len(uploadURLs) > 0 {
 		httpReportURL = strings.Join(uploadURLs, ",")
 	}
@@ -60,6 +63,9 @@ func SetHTTPReportURL(addr string, secret string) {
 		fmt.Printf("🔐 HTTP AES 加密器创建成功\n")
 	}
 }
+
+// httpReportSecret 供上报请求附带 X-Elyra-Secret 头(CROSS-006)。
+var httpReportSecret string
 
 func buildReportURLCandidates(addr string, secret string) (upload []string, config []string) {
 	normalizedAddr, explicitScheme := normalizeReportAddress(addr)
@@ -175,6 +181,9 @@ func postJSONWithFallback(ctx context.Context, urls []string, requestBody []byte
 
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("User-Agent", userAgent)
+		if httpReportSecret != "" {
+			req.Header.Set("X-Elyra-Secret", httpReportSecret)
+		}
 
 		resp, err := reportDo(ctx, req, timeout)
 		if err != nil {

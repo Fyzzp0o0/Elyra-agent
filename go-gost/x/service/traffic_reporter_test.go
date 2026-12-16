@@ -7,6 +7,7 @@ import (
 	"github.com/go-gost/x/config"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -178,5 +179,29 @@ func TestConfigReportDoesNotPersistStaleRuntime(t *testing.T) {
 	}
 	if !bytes.Equal(saved, candidate) {
 		t.Fatalf("report overwrote candidate config: %s", saved)
+	}
+}
+
+// TestPostJSONWithFallbackSendsSecretHeader guards CROSS-006: the report
+// carries X-Elyra-Secret so new panels can authenticate without reading the
+// secret out of the URL (query param stays for old-panel compatibility).
+func TestPostJSONWithFallbackSendsSecretHeader(t *testing.T) {
+	old := httpReportSecret
+	httpReportSecret = "report-secret-1"
+	defer func() { httpReportSecret = old }()
+
+	var gotHeader string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHeader = r.Header.Get("X-Elyra-Secret")
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+
+	ok, err := postJSONWithFallback(context.Background(), []string{srv.URL}, []byte(`{}`), "Test/1.0", 5*time.Second, nil)
+	if err != nil || !ok {
+		t.Fatalf("post = %v, %v", ok, err)
+	}
+	if gotHeader != "report-secret-1" {
+		t.Fatalf("X-Elyra-Secret = %q", gotHeader)
 	}
 }
