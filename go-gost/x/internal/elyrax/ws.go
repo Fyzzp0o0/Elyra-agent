@@ -8,6 +8,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"fmt"
 	"io"
 	"net"
 	"net/url"
@@ -18,7 +19,13 @@ import (
 	"github.com/gobwas/ws/wsutil"
 )
 
-const wsPath = "/elyrax"
+const (
+	wsPath = "/elyrax"
+
+	// maxWSFrameLength caps a single WS message carrying ElyraX frame bytes.
+	// Defense-in-depth on top of the gobwas/ws ≥1.5.0 fix for GO-2026-6940.
+	maxWSFrameLength = 4 << 20 // 4 MiB
+)
 
 // DialWS 拨 ws/wss 并完成 ElyraX 握手。tlsMode:"wss" 时先套 TLS。
 // wss 分支也经 tls.Dialer.DialContext 绑定 ctx(此前 tls.DialWithDialer
@@ -48,7 +55,8 @@ func DialWS(ctx context.Context, addr string, secret []byte, route, tlsMode stri
 		raw.Close()
 		return nil, err
 	}
-	sc := newWSConn(raw, br, tlsMode == "wss")
+	// 拨号方恒为 WS 客户端(与 TLS 无关):读服务端未掩码帧。
+	sc := newWSConn(raw, br, true)
 	_ = sc.SetDeadline(time.Now().Add(5 * time.Second))
 	c, err := DialElyraX(sc, secret, route, BuildPayload(route, nil))
 	if err != nil {
@@ -86,7 +94,8 @@ func UpgradeWS(raw net.Conn, tlsMode string) (net.Conn, error) {
 		return nil, err
 	}
 	_ = out.SetDeadline(time.Time{})
-	return newWSConn(out, nil, tlsMode == "wss"), nil
+	// 监听方恒为 WS 服务端(与 TLS 无关):读客户端掩码帧。
+	return newWSConn(out, nil, false), nil
 }
 
 // wsStreamConn 把 ws 二进制帧流适配为 net.Conn。
@@ -119,9 +128,11 @@ func (c *wsStreamConn) Read(p []byte) (int, error) {
 	}
 	var r *wsutil.Reader
 	if c.client {
-		r = wsutil.NewServerSideReader(rd) // 客户端读服务端帧(未掩码)
+		// WS 客户端(StateClientSide)读服务端未掩码帧。
+		r = wsutil.NewClientSideReader(rd)
 	} else {
-		r = wsutil.NewClientSideReader(rd) // 服务端读客户端帧(掩码)
+		// WS 服务端(StateServerSide)读客户端掩码帧。
+		r = wsutil.NewServerSideReader(rd)
 	}
 	for {
 		hdr, err := r.NextFrame()
@@ -130,6 +141,13 @@ func (c *wsStreamConn) Read(p []byte) (int, error) {
 		}
 		switch hdr.OpCode {
 		case ws.OpBinary, ws.OpText, ws.OpContinuation:
+			// 纵深防御(配合 gobwas/ws ≥1.5.0 的 GO-2026-6940 修复):对端
+			// 声明的帧长若超过上限,立即报协议错误断开,避免无界分配。
+			// ElyraX 帧最大 0xFFFE+10B 头+16B tag,单条 WS 消息最多携带
+			// 一次写调用的字节,4MiB 上限远大于任何合法消息。
+			if hdr.Length > maxWSFrameLength {
+				return 0, fmt.Errorf("elyrax: ws 帧过长 (%d > %d)", hdr.Length, maxWSFrameLength)
+			}
 			if hdr.Length > int64(len(p)) {
 				c.pending = make([]byte, hdr.Length-int64(len(p)))
 				n := 0

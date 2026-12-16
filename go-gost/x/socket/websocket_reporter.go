@@ -976,13 +976,15 @@ func (w *WebSocketReporter) routeCommand(ctx context.Context, cmd CommandMessage
 			return
 		}
 	}
-	jsonBytes, errs := json.Marshal(cmd)
-	if errs != nil {
+	if _, errs := json.Marshal(cmd); errs != nil {
 		fmt.Println("Error marshaling JSON:", errs)
 		return
 	}
 
-	fmt.Println("🔔 收到命令: ", string(jsonBytes))
+	// 安全修复(SEC-006/CROSS-002):不得整包打印命令 JSON——RotateSecret 与
+	// AddChains/UpdateChains 的 data 含明文密钥,会随 journald 落盘。
+	// 只记录命令类型与 requestId;调试需要完整载荷时临时取消下面注释。
+	fmt.Printf("🔔 收到命令: %s (requestId=%s)\n", cmd.Type, cmd.RequestId)
 	var err error
 	var response CommandResponse
 
