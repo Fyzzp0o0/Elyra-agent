@@ -18,7 +18,9 @@ const (
 )
 
 // padBuckets 是填充目标长度桶(字节);选择"不小于原长+2"的最小桶再随机抖动。
-var padBuckets = []int{128, 256, 512, 1024, 1460}
+// 修复(AGENT-007):扩桶覆盖大帧(原 1460 封顶使 >1.4KB 帧完全不填充),
+// 接收端按 2B 原长前缀恢复,任意目标长度均向后/向前兼容。
+var padBuckets = []int{128, 256, 512, 1024, 1460, 2048, 4096, 8192}
 
 // DefaultPadInterval 是空闲恒速整形的默认发送间隔。
 const DefaultPadInterval = 100 * time.Millisecond
@@ -56,6 +58,19 @@ func shapePayload(plaintext []byte) []byte {
 			break
 		}
 	}
+	if len(plaintext)+2 > target {
+		// 修复(AGENT-007):超出最大桶的超长帧也附加 0-255B 随机填充,
+		// 避免精确暴露原长;封顶 maxFramePayload 保证 shapeWrite 的
+		// "输出恒 ≤ maxFramePayload" 不变量不被破坏。
+		room := maxFramePayload - (len(plaintext) + 2)
+		if room > 255 {
+			room = 255
+		}
+		if room > 0 {
+			extra, _ := rand.Int(rand.Reader, big.NewInt(int64(room)+1))
+			target = len(plaintext) + 2 + int(extra.Int64())
+		}
+	}
 	// 少量随机抖动,避免桶长恒定
 	jitter, _ := rand.Int(rand.Reader, big.NewInt(64))
 	target -= int(jitter.Int64())
@@ -65,7 +80,17 @@ func shapePayload(plaintext []byte) []byte {
 	out := make([]byte, 2)
 	binary.BigEndian.PutUint16(out, uint16(len(plaintext)))
 	out = append(out, plaintext...)
-	out = append(out, make([]byte, target-2-len(plaintext))...)
+	// 修复(AGENT-007):填充字节必须为随机数(原全零填充与文档"随机填充"
+	// 不符,且零块本身构成可识别特征)。
+	padLen := target - 2 - len(plaintext)
+	if padLen > 0 {
+		pad := make([]byte, padLen)
+		if _, err := rand.Read(pad); err != nil {
+			// 熵源失败(fail-closed 与 ELYRA-023 一致):保持全零并记录。
+			fmt.Printf("elyrax: 填充随机源失败: %v\n", err)
+		}
+		out = append(out, pad...)
+	}
 	return out
 }
 

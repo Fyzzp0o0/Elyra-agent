@@ -313,3 +313,18 @@ func TestBuildAgentRestartScriptKillsOrphan(t *testing.T) {
 			stopIdx, killIdx, mvIdx, startIdx, script)
 	}
 }
+
+// TestBuildErrorResponseEchoesRequestId guards CROSS-011: error responses
+// carry the requestId whenever it is recoverable, so the panel can pair the
+// failure instead of waiting for the command timeout. Decrypt errors cannot
+// recover the inner requestId and stay empty by design.
+func TestBuildErrorResponseEchoesRequestId(t *testing.T) {
+	resp := buildErrorResponse("ParseError", "解析命令失败: boom", "7_1234567890")
+	if resp.RequestId != "7_1234567890" || resp.Type != "ParseError" || resp.Success {
+		t.Fatalf("error response = %+v, want requestId echoed", resp)
+	}
+	resp = buildErrorResponse("DecryptError", "解密失败", "")
+	if resp.RequestId != "" || resp.Success {
+		t.Fatalf("decrypt error response = %+v, want empty requestId", resp)
+	}
+}

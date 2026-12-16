@@ -35,6 +35,8 @@ func (w *WebSocketReporter) enqueueTCPPing(cmd CommandMessage) {
 	}
 	// Older panels do not send a budget. Keep their tasks bounded as well.
 	timeout := reporterReadWait
+	// CROSS-014:帧级 timeoutMs 是整条命令总预算(含排队),单次拨号
+	// 超时用 data.timeout;这里减去应答余量后作为排队后的剩余预算。
 	if cmd.TimeoutMS > 0 {
 		// The panel's clock started before the command got here: stop a
 		// little earlier so the reason (or a partial result) reaches it

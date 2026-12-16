@@ -30,11 +30,17 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v6
         with:
-          go-version: '1.25'
+          go-version: '1.26'
 
       - name: Build
         run: go build ./...
 
-      - name: Test x module
+      - name: Vet main module
+        run: go vet ./...
+
+      - name: Test main module
+        run: go test -count=1 ./...
+
+      - name: Test x module (full)
         working-directory: go-gost/x
-        run: go test -count=1 ./socket/
+        run: go test -count=1 ./...
