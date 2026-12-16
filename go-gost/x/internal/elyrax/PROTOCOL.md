@@ -56,8 +56,10 @@ psk        = SHA256(secret || "elyrax-psk")
 
 符号:`e` 临时密钥、`s` 静态密钥、下标 `i` 发起方 / `r` 响应方;
 `MixHash` / `MixKey` / `MixKeyAndHash` / `EncryptAndHash` /
-`DecryptAndHash` 均按 Noise 规范;`InitializeSymmetric` 先混入 `psk`
-(HKDF 输出 k1 作下一 ck、k2 混入 h、k3 作握手加密密钥)。
+`DecryptAndHash` 均按 Noise 规范;`InitializeSymmetric` 仅以协议名初始化
+`ck/h` 并混入 prologue(当前恒为空),**不**混入 `psk`——`psk`
+(`PSK(secret) = hash(secret, "elyrax-psk")`)按标准 IKpsk2 模式在
+pre-message `s` 之后经 `mixKey` 混入(实现见 handshake.go)。
 
 **消息 1(发起方 → 响应方),固定 160 字节:**
 
@@ -93,8 +95,10 @@ MixKeyAndHash(psk)→EncryptAndHash(payload)`;发起方处理消息 2 时末尾�
 
 - **路由标识(route)**:响应方校验发起方载荷中的 route 与自身配置一致,
   不一致即拒绝——同一 secret 下按用途隔离隧道;
-- **会话令牌(token)**:32 字节随机值,用于双传输配对(自适应时代遗留;
-  当前实现仅回传保存,不参与配对决策),保留为兼容字段。
+- **会话令牌(token)**:发起方填充 32 字节随机值;响应方载荷恒为全零
+  (listener 侧 `BuildPayload(route, nil)`)。该字段为自适应双传输时代的
+  配对标识遗留,当前 TCP/QUIC/WS 单传输下不参与任何配对决策,保留为
+  兼容字段。
 
 ---
 
@@ -154,9 +158,11 @@ MixKeyAndHash(psk)→EncryptAndHash(payload)`;发起方处理消息 2 时末尾�
 
 ### 4.4 整形(可选,轻档)
 
-开启后数据走填充帧:明文按目标桶 {128, 256, 512, 1024, 1460} 取「不小于
-原长+2 的最小桶」再减去 0-63 字节随机抖动,帧内为 `[2B BE 原长][数据]
-[随机填充]`;空闲时每 100ms(可配)发一条 0x05 保持帧,抹平流量包长与
+开启后数据走填充帧:明文按目标桶 {128, 256, 512, 1024, 1460, 2048, 4096, 8192} 取「不小于
+原长+2 的最小桶」再减去 0-63 字节随机抖动(超出最大桶的超长块附加 0-255B 随机填充),帧内为 `[2B BE 原长][数据]
+[随机填充]`(填充字节为 crypto/rand 随机数,见 AGENT-007 修复);空闲时
+每 100ms(`DefaultPadInterval`,当前**固定值,间隔参数未暴露**到配置/
+metadata)发一条 0x05 保持帧,抹平流量包长与
 节奏特征。超长写入(> 0xFFFC 字节)先按单帧载荷上限拆分成多块,再对
 每块**独立**填充成帧——填充帧从不在线格式层被硬拆(硬拆会把续片数据
 的前 2 字节误读为长度前缀)。
@@ -215,7 +221,8 @@ QUIC 两端开启连接级 DATAGRAM。建连后发起端自动扫描:对
 ## 9. 带内逐跳状态(STATUS)
 
 每跳的监听侧连接每 10s 向上游发送本跳状态帧(hop=0,含本会话双向
-明文计数与最近探测 RTT);上一跳收到后 hop+1 沿上游转发(中继
+明文计数与 RTT;RTT 在 Linux 上优先读内核 TCP 平滑 RTT(TCP_INFO,
+无需探测),否则回退最近一次探测帧测量);上一跳收到后 hop+1 沿上游转发(中继
 handler 以接口探测挂钩,非 elyrax 连接自动忽略)。入口侧最终从数据
 面看到整条链每一跳的实时状态,并可从代理日志读取;`Conn.LastStatus()`
 供程序读取。rtt=0 表示未测量(活跃数据流上无探测往返)。
