@@ -43,6 +43,10 @@ func sendReliableTrafficReport(ctx context.Context, batch trafficEnvelope) error
 			return err
 		}
 		req.Header.Set("Content-Type", "application/json")
+		// 修复(CROSS-006):v2 上报同样经头携带 secret(query 兜底保留)。
+		if httpReportSecret != "" {
+			req.Header.Set("X-Elyra-Secret", httpReportSecret)
+		}
 		resp, err := reportDo(ctx, req, 5*time.Second)
 		if err != nil {
 			continue

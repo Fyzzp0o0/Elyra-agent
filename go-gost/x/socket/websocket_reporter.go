@@ -127,6 +127,9 @@ type CommandResponse struct {
 	Message   string      `json:"message"`
 	Data      interface{} `json:"data,omitempty"`
 	RequestId string      `json:"requestId,omitempty"`
+	// ErrorCode 修复(CROSS-008):结构化错误码,面板优先按码判定,
+	// message 字符串匹配保留为旧面板兼容。
+	ErrorCode string `json:"errorCode,omitempty"`
 }
 
 // TcpPingRequest TCP ping请求结构体
@@ -946,12 +949,16 @@ func (w *WebSocketReporter) routeCommandSafely(ctx context.Context, cmd CommandM
 }
 
 func (w *WebSocketReporter) sendCommandFailure(cmd CommandMessage, message string) {
-	w.sendResponse(CommandResponse{
+	resp := CommandResponse{
 		Type:      commandResponseType(cmd.Type),
 		Success:   false,
 		Message:   message,
 		RequestId: cmd.RequestId,
-	})
+	}
+	if resp.Type == "UnknownCommandResponse" {
+		resp.ErrorCode = "unsupported_command"
+	}
+	w.sendResponse(resp)
 }
 
 func commandResponseType(commandType string) string {
@@ -1123,6 +1130,7 @@ func (w *WebSocketReporter) routeCommand(ctx context.Context, cmd CommandMessage
 	default:
 		err = fmt.Errorf("未知命令类型: %s", cmd.Type)
 		response.Type = "UnknownCommandResponse"
+		response.ErrorCode = "unsupported_command"
 	}
 
 	// 发送响应

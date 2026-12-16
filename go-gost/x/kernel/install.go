@@ -155,6 +155,9 @@ func install(d *Download, binDir string) error {
 	if want == "" && sumURL == "" {
 		return fmt.Errorf("没有可用的 SHA256 校验值，拒绝安装")
 	}
+	// 修复(AGENT-010):校验文件存在时一律独立取回摘要,面板下发的
+	// SHA256 仅作快速比对——两者不一致即拒绝(fail-closed)。不强加
+	// HTTPS 限制:面板支持自建镜像(局域网 http 镜像合法)。
 
 	if err := os.MkdirAll(filepath.Dir(binDir), 0o755); err != nil {
 		return err
@@ -170,15 +173,19 @@ func install(d *Download, binDir string) error {
 	if err := fetch(ctx, url, maxDownloadBytes, io.MultiWriter(tmp, hasher)); err != nil {
 		return err
 	}
-	if want == "" {
+	if sumURL != "" {
 		var sb strings.Builder
 		if err := fetch(ctx, sumURL, 64<<10, &sb); err != nil {
 			return fmt.Errorf("获取校验文件失败: %v", err)
 		}
-		var ok bool
-		if want, ok = parseChecksum(sb.String()); !ok {
+		independent, ok := parseChecksum(sb.String())
+		if !ok {
 			return fmt.Errorf("校验文件中没有 SHA256")
 		}
+		if want != "" && want != independent {
+			return fmt.Errorf("面板下发摘要与发布校验文件不一致，拒绝安装")
+		}
+		want = independent
 	}
 	if got := hex.EncodeToString(hasher.Sum(nil)); got != want {
 		return fmt.Errorf("SHA256 校验失败: %s != %s", got, want)

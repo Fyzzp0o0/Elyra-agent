@@ -1,7 +1,7 @@
 name: Build Agent Release
 
 env:
-  VERSION: "0.0.0-dev" # 分支触发时使用的默认版本(实际发版用 tag 或手动)
+  VERSION: "0.0.0-dev" # 惰性回退值:CROSS-029 重评估——check-version 步骤在 tag/手动两条路径都会覆盖;保留为环境兜底,避免误删引入空值
 
 on:
   push:
