@@ -169,6 +169,8 @@ type ServiceMonitorCheckResult struct {
 }
 
 const (
+	// CROSS-016:与面板保活参数(15s ping/45s pong-wait)不对称但兼容:
+	// 60s > 15s、45s > 20s,双端均无假超时,维持现状并互指注释。
 	reporterReadWait            = 60 * time.Second
 	reporterWriteWait           = 5 * time.Second
 	wsPingInterval              = 20 * time.Second // 独立 WebSocket ping 间隔
