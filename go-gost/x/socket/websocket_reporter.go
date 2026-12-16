@@ -808,13 +808,13 @@ func (w *WebSocketReporter) handleReceivedMessage(messageType int, message []byt
 				decryptedData, err := w.aesCrypto.Decrypt(encryptedWrapper.Data)
 				if err != nil {
 					fmt.Printf("❌ 解密失败: %v\n", err)
-					w.sendErrorResponse("DecryptError", fmt.Sprintf("解密失败: %v", err))
+					w.sendErrorResponse("DecryptError", fmt.Sprintf("解密失败: %v", err), "")
 					return
 				}
 				message = decryptedData
 			} else {
 				fmt.Printf("❌ 收到加密消息但没有加密器\n")
-				w.sendErrorResponse("NoDecryptor", "没有可用的解密器")
+				w.sendErrorResponse("NoDecryptor", "没有可用的解密器", "")
 				return
 			}
 		}
@@ -838,7 +838,7 @@ func (w *WebSocketReporter) handleReceivedMessage(messageType int, message []byt
 			gzipReader, err := gzip.NewReader(bytes.NewReader(compressedMsg.Data))
 			if err != nil {
 				fmt.Printf("❌ 创建解压读取器失败: %v\n", err)
-				w.sendErrorResponse("DecompressError", fmt.Sprintf("解压失败: %v", err))
+				w.sendErrorResponse("DecompressError", fmt.Sprintf("解压失败: %v", err), compressedMsg.RequestId)
 				return
 			}
 			defer gzipReader.Close()
@@ -846,7 +846,7 @@ func (w *WebSocketReporter) handleReceivedMessage(messageType int, message []byt
 			var decompressedData bytes.Buffer
 			if _, err := decompressedData.ReadFrom(gzipReader); err != nil {
 				fmt.Printf("❌ 解压数据失败: %v\n", err)
-				w.sendErrorResponse("DecompressError", fmt.Sprintf("解压失败: %v", err))
+				w.sendErrorResponse("DecompressError", fmt.Sprintf("解压失败: %v", err), compressedMsg.RequestId)
 				return
 			}
 
@@ -860,7 +860,7 @@ func (w *WebSocketReporter) handleReceivedMessage(messageType int, message []byt
 			cmdMsg.TimeoutMS = compressedMsg.TimeoutMS
 			if err := json.Unmarshal(message, &cmdMsg.Data); err != nil {
 				fmt.Printf("❌ 解析解压后的命令数据失败: %v\n", err)
-				w.sendErrorResponse("ParseError", fmt.Sprintf("解析命令失败: %v", err))
+				w.sendErrorResponse("ParseError", fmt.Sprintf("解析命令失败: %v", err), compressedMsg.RequestId)
 				return
 			}
 
@@ -870,7 +870,13 @@ func (w *WebSocketReporter) handleReceivedMessage(messageType int, message []byt
 			var cmdMsg CommandMessage
 			if err := json.Unmarshal(message, &cmdMsg); err != nil {
 				fmt.Printf("❌ 解析命令消息失败: %v\n", err)
-				w.sendErrorResponse("ParseError", fmt.Sprintf("解析命令失败: %v", err))
+				// 修复(CROSS-011):整包解析失败时也尽量回显 requestId,
+				// 让面板能配对失败而非空等超时。
+				var partial struct {
+					RequestId string `json:"requestId"`
+				}
+				_ = json.Unmarshal(message, &partial)
+				w.sendErrorResponse("ParseError", fmt.Sprintf("解析命令失败: %v", err), partial.RequestId)
 				return
 			}
 			w.dispatchCommand(cmdMsg)
@@ -1844,14 +1850,20 @@ func (w *WebSocketReporter) sendResponse(response CommandResponse) {
 	}
 }
 
-// sendErrorResponse 发送错误响应
-func (w *WebSocketReporter) sendErrorResponse(responseType, message string) {
-	response := CommandResponse{
-		Type:    responseType,
-		Success: false,
-		Message: message,
+// sendErrorResponse 发送错误响应。requestId 仅在可恢复时回显
+// (解密失败无法获知内部 requestId,回传空串)。
+func (w *WebSocketReporter) sendErrorResponse(responseType, message, requestId string) {
+	w.sendResponse(buildErrorResponse(responseType, message, requestId))
+}
+
+// buildErrorResponse 构造错误响应(CROSS-011:回显可恢复的 requestId)。
+func buildErrorResponse(responseType, message, requestId string) CommandResponse {
+	return CommandResponse{
+		Type:      responseType,
+		Success:   false,
+		Message:   message,
+		RequestId: requestId,
 	}
-	w.sendResponse(response)
 }
 
 // getUptime 获取系统开机时间（秒）
