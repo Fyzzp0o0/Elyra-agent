@@ -716,7 +716,9 @@ func (w *WebSocketReporter) encryptPayload(jsonData []byte) []byte {
 	encryptedMessage := map[string]interface{}{
 		"encrypted": true,
 		"data":      encryptedData,
-		"timestamp": time.Now().Unix(),
+		// CROSS-018:信封 timestamp 统一为秒(面板已对齐;该字段双方均
+	// 不参与逻辑,仅为排障信息)。
+	"timestamp": time.Now().Unix(),
 	}
 	messageData, err := json.Marshal(encryptedMessage)
 	if err != nil {
