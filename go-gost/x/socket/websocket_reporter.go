@@ -717,8 +717,8 @@ func (w *WebSocketReporter) encryptPayload(jsonData []byte) []byte {
 		"encrypted": true,
 		"data":      encryptedData,
 		// CROSS-018:信封 timestamp 统一为秒(面板已对齐;该字段双方均
-	// 不参与逻辑,仅为排障信息)。
-	"timestamp": time.Now().Unix(),
+		// 不参与逻辑,仅为排障信息)。
+		"timestamp": time.Now().Unix(),
 	}
 	messageData, err := json.Marshal(encryptedMessage)
 	if err != nil {
@@ -963,6 +963,10 @@ func commandResponseType(commandType string) string {
 }
 
 func isMutationCommand(commandType string) bool {
+	// AGENT-005 核实结论:Tune* 刻意不在此列——TuneStart 是可持续 25 分钟的
+	// 后台任务,若走串行变异队列会把所有服务变更排在其后;其串行化由
+	// tuningOperation(TryLock 快速失败)承担,TuneCancel 经 tuningTasks 独立
+	// 取消,不受运行中任务阻塞。
 	switch strings.ToLower(strings.TrimSpace(commandType)) {
 	case "addservice", "updateservice", "deleteservice", "pauseservice", "resumeservice",
 		"addchains", "updatechains", "deletechains",
