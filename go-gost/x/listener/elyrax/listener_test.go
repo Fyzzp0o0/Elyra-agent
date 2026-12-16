@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net"
+	"syscall"
 	"testing"
 	"time"
 
@@ -232,4 +234,15 @@ func TestQUICRetryLoopStopsOnClose(t *testing.T) {
 		t.Fatalf("stale retry loop rebound the port after Close: %v", err)
 	}
 	pc.Close()
+}
+
+// TestIsTransientAcceptError guards AGENT-006: EMFILE/EINTR/ECONNABORTED are
+// classified as retryable, while ordinary errors are not.
+func TestIsTransientAcceptError(t *testing.T) {
+	if !isTransientAcceptError(syscall.EMFILE) || !isTransientAcceptError(syscall.EINTR) || !isTransientAcceptError(syscall.ECONNABORTED) {
+		t.Fatal("EMFILE/EINTR/ECONNABORTED must be transient")
+	}
+	if isTransientAcceptError(errors.New("use of closed network connection")) {
+		t.Fatal("closed-connection error must not be transient")
+	}
 }

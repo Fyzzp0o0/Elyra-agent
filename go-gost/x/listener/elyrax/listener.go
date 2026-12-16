@@ -9,6 +9,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/go-gost/core/listener"
@@ -278,16 +279,34 @@ func (l *elyraxListener) Close() error {
 }
 
 func (l *elyraxListener) acceptLoop() {
+	backoff := l.quicRetryInitialDelay
 	for {
 		raw, err := l.ln.Accept()
 		if err != nil {
 			select {
 			case <-l.done:
+				return
 			default:
-				l.Close()
 			}
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
+				continue // accept 超时:瞬时,直接重试
+			}
+			if isTransientAcceptError(err) {
+				// 修复(AGENT-006):EMFILE/EINTR/ECONNABORTED 等瞬时错误
+				// 退避重试,与 QUIC 侧重试-重建策略对称;不再因单次
+				// 瞬时故障关闭整个 TCP 监听器。
+				if !l.sleepInterruptible(backoff) {
+					return
+				}
+				backoff = l.quicNextDelay(backoff)
+				continue
+			}
+			// 非瞬时错误(或外部关闭):保持历史行为,关闭整个监听器。
+			l.Close()
 			return
 		}
+		backoff = l.quicRetryInitialDelay
 		go func(raw net.Conn) {
 			if l.wsMode != "" {
 				up, uerr := codec.UpgradeWS(raw, l.wsMode)
@@ -302,6 +321,14 @@ func (l *elyraxListener) acceptLoop() {
 			l.handshakeAndDeliver(raw)
 		}(raw)
 	}
+}
+
+// isTransientAcceptError reports accept-time errors worth retrying instead
+// of tearing the whole listener down (AGENT-006).
+func isTransientAcceptError(err error) bool {
+	return errors.Is(err, syscall.EMFILE) ||
+		errors.Is(err, syscall.EINTR) ||
+		errors.Is(err, syscall.ECONNABORTED)
 }
 
 func (l *elyraxListener) handshakeAndDeliver(raw net.Conn) {
