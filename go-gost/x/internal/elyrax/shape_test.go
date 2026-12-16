@@ -222,3 +222,36 @@ func TestShapePlusObfs(t *testing.T) {
 	roundtrip(t, client, server, bytes.Repeat([]byte("o"), 70000))
 	roundtrip(t, client, server, []byte("small"))
 }
+
+// TestShapePayloadRandomPadding guards AGENT-007: the padding tail is random
+// (not all zeros) and large frames keep getting padded instead of exposing
+// their exact length.
+func TestShapePayloadRandomPadding(t *testing.T) {
+	// 40B 载荷:最大抖动 63 下目标仍 ≥65 > 42,填充恒非空。
+	shaped := shapePayload(make([]byte, 40))
+	if len(shaped) <= 42 {
+		t.Fatalf("40B frame must be padded beyond length prefix, got %d", len(shaped))
+	}
+	nonZero := 0
+	for _, b := range shaped[42:] {
+		if b != 0 {
+			nonZero++
+		}
+	}
+	if nonZero == 0 {
+		t.Fatal("padding must contain random non-zero bytes")
+	}
+	if got, err := unshapePayload(shaped); err != nil || len(got) != 40 {
+		t.Fatalf("unshape = %d bytes, err=%v", len(got), err)
+	}
+
+	// 原 1460 桶封顶导致 >1.4KB 帧零填充,现在大帧也必须带填充。
+	big := shapePayload(make([]byte, 3000))
+	if len(big) <= 3002 {
+		t.Fatalf("3000B frame must be padded, got %d", len(big))
+	}
+	restored, err := unshapePayload(big)
+	if err != nil || len(restored) != 3000 {
+		t.Fatalf("big unshape = %d bytes, err=%v", len(restored), err)
+	}
+}
