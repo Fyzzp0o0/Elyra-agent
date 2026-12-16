@@ -171,6 +171,8 @@ func TestInstallIntegrityRules(t *testing.T) {
 		switch r.URL.Path {
 		case "/bin-test":
 			_, _ = w.Write(payload)
+		case "/sum-test":
+			fmt.Fprintf(w, "sha256:%s  tool-1.2.3-test", sha(payload))
 		case "/repos/o/r/releases/latest":
 			fmt.Fprintf(w, `{"tag_name":"v1.2.3","assets":[{"name":"tool-1.2.3-test","digest":"sha256:%s","browser_download_url":"%s/bin-test"},{"name":"nodigest-1.2.3-test","browser_download_url":"x"}]}`, sha(payload), "http://"+r.Host)
 		default:
@@ -194,6 +196,8 @@ func TestInstallIntegrityRules(t *testing.T) {
 		{"github digest", Download{URL: "{VERSION}", Archive: "raw", BinName: "tool", ArchMap: arch, GitHub: &GitHubRelease{Repo: "o/r", Asset: "tool-{VERSION}-{ARCH}"}}, ""},
 		{"github without digest", Download{Archive: "raw", BinName: "tool", ArchMap: arch, GitHub: &GitHubRelease{Repo: "o/r", Asset: "nodigest-{VERSION}-{ARCH}"}}, "校验值"},
 		{"github missing asset", Download{Archive: "raw", BinName: "tool", ArchMap: arch, GitHub: &GitHubRelease{Repo: "o/r", Asset: "missing-{ARCH}"}}, "没有文件"},
+		{"checksum file independent ok", Download{URL: srv.URL + "/bin-{ARCH}", ChecksumURL: srv.URL + "/sum-{ARCH}", Archive: "raw", BinName: "tool", ArchMap: arch}, ""},
+		{"checksum file conflicts payload digest", Download{URL: srv.URL + "/bin-{ARCH}", ChecksumURL: srv.URL + "/sum-{ARCH}", Archive: "raw", BinName: "tool", ArchMap: arch, SHA256: map[string]string{"test": strings.Repeat("0", 64)}}, "不一致"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
