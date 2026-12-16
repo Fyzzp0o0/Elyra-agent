@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"fmt"
 	"net"
+	"sync"
 	"testing"
 	"time"
 )
@@ -253,5 +254,67 @@ func TestShapePayloadRandomPadding(t *testing.T) {
 	restored, err := unshapePayload(big)
 	if err != nil || len(restored) != 3000 {
 		t.Fatalf("big unshape = %d bytes, err=%v", len(restored), err)
+	}
+}
+
+// TestObfsConcurrentWrites guards AGENT-015: obfs 的流密钥按 10 字节/帧
+// 推进,契约要求写入侧串行化(sendMu 包住 Seal+mask)。并发写必须
+// 保持帧序与字节完整,否则对端解混淆后 MAC 校验必然失败。
+func TestObfsConcurrentWrites(t *testing.T) {
+	i, r := testSessions(t)
+	i.EnableObfs()
+	r.EnableObfs()
+	c1, c2 := net.Pipe()
+	client := &Conn{Conn: c1, sess: i, Route: "rule-ocw", connID: newConnID()}
+	server := &Conn{Conn: c2, sess: r, Route: "rule-ocw", connID: newConnID()}
+	t.Cleanup(func() {
+		_ = client.Close()
+		_ = server.Close()
+	})
+
+	const writers = 8
+	const perWriter = 32 * 1024
+	total := writers * perWriter
+	go func() {
+		var wg sync.WaitGroup
+		for w := 0; w < writers; w++ {
+			wg.Add(1)
+			go func(seed byte) {
+				defer wg.Done()
+				chunk := bytes.Repeat([]byte{seed}, perWriter)
+				if _, err := client.Write(chunk); err != nil {
+					t.Errorf("concurrent write: %v", err)
+				}
+			}(byte(w))
+		}
+		wg.Wait()
+	}()
+
+	got := make([]byte, 0, total)
+	buf := make([]byte, 32*1024)
+	deadline := time.Now().Add(15 * time.Second)
+	_ = server.SetReadDeadline(deadline)
+	for len(got) < total {
+		n, err := server.Read(buf)
+		if err != nil {
+			t.Fatalf("read: %v (got %d/%d)", err, len(got), total)
+		}
+		got = append(got, buf[:n]...)
+	}
+	// 并发完成序不定:契约是每个 32KB 段必须保持单一字节值(帧不交错),
+	// 且 8 个段的值集合为 0..7。
+	seen := map[byte]bool{}
+	for w := 0; w < writers; w++ {
+		seg := got[w*perWriter : (w+1)*perWriter]
+		first := seg[0]
+		seen[first] = true
+		for k, b := range seg {
+			if b != first {
+				t.Fatalf("interleaved/corrupt frame in segment %d at %d: %d vs %d", w, k, b, first)
+			}
+		}
+	}
+	if len(seen) != writers {
+		t.Fatalf("segment values = %v, want all of 0..%d", seen, writers-1)
 	}
 }
