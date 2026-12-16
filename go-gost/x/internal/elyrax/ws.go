@@ -55,7 +55,8 @@ func DialWS(ctx context.Context, addr string, secret []byte, route, tlsMode stri
 		raw.Close()
 		return nil, err
 	}
-	sc := newWSConn(raw, br, tlsMode == "wss")
+	// 拨号方恒为 WS 客户端(与 TLS 无关):读服务端未掩码帧。
+	sc := newWSConn(raw, br, true)
 	_ = sc.SetDeadline(time.Now().Add(5 * time.Second))
 	c, err := DialElyraX(sc, secret, route, BuildPayload(route, nil))
 	if err != nil {
@@ -93,7 +94,8 @@ func UpgradeWS(raw net.Conn, tlsMode string) (net.Conn, error) {
 		return nil, err
 	}
 	_ = out.SetDeadline(time.Time{})
-	return newWSConn(out, nil, tlsMode == "wss"), nil
+	// 监听方恒为 WS 服务端(与 TLS 无关):读客户端掩码帧。
+	return newWSConn(out, nil, false), nil
 }
 
 // wsStreamConn 把 ws 二进制帧流适配为 net.Conn。
@@ -126,9 +128,11 @@ func (c *wsStreamConn) Read(p []byte) (int, error) {
 	}
 	var r *wsutil.Reader
 	if c.client {
-		r = wsutil.NewServerSideReader(rd) // 客户端读服务端帧(未掩码)
+		// WS 客户端(StateClientSide)读服务端未掩码帧。
+		r = wsutil.NewClientSideReader(rd)
 	} else {
-		r = wsutil.NewClientSideReader(rd) // 服务端读客户端帧(掩码)
+		// WS 服务端(StateServerSide)读客户端掩码帧。
+		r = wsutil.NewServerSideReader(rd)
 	}
 	for {
 		hdr, err := r.NextFrame()
