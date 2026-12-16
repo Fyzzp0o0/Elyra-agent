@@ -1,4 +1,5 @@
 # ElyraX 协议实现与连接池审计报告
+> ⚠️ **修复前基线声明**(2026-12-16 补注):本文撰写于 ElyraX 整改(commit 4df8b2d,agent-v5.17.0)完成之前,文中行号已随整改重写失效;D1-D7 等缺陷的**修复状态以 docs/audit/00-index.md 为准**(已逐项回代码验证落地,见治理工作区 evidence/crosscheck/cc-03)。
 
 > 审计范围:`go-gost/x/internal/elyrax/`(协议核心)、`go-gost/x/dialer/elyrax/`(发起方+连接池)、
 > `go-gost/x/listener/elyrax/`(响应方监听器)、`go-gost/x/connector/relay/` 与 `go-gost/x/handler/relay/`(数据面中继)、

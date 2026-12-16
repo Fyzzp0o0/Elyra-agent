@@ -1,4 +1,5 @@
 # Elyra-Agent 安装/升级/CI 流程审计报告
+> ⚠️ **修复前基线声明**(2026-12-16 补注):本文撰写于 ElyraX 整改(commit 4df8b2d,agent-v5.17.0)完成之前,文中行号已随整改重写失效;D1-D7 等缺陷的**修复状态以 docs/audit/00-index.md 为准**(已逐项回代码验证落地,见治理工作区 evidence/crosscheck/cc-03)。
 
 - 审计日期：2026-12-16
 - 审计方式：只读代码审计（未修改仓库任何文件；仅运行了只读测试 `bash test-install-scripts-proxy.sh`、`bash test-project-identity.sh`、`bash -n install.sh`，均通过）

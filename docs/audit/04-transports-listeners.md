@@ -1,4 +1,5 @@
 # 04 传输层(TCP/QUIC/WS/UDP)与监听器/连接生命周期审计
+> ⚠️ **修复前基线声明**(2026-12-16 补注):本文撰写于 ElyraX 整改(commit 4df8b2d,agent-v5.17.0)完成之前,文中行号已随整改重写失效;D1-D7 等缺陷的**修复状态以 docs/audit/00-index.md 为准**(已逐项回代码验证落地,见治理工作区 evidence/crosscheck/cc-03)。
 
 - 审计对象:Elyra-agent 仓库 go-gost/x(Go,GOST v3 衍生)
 - 审计方式:只读代码审计 + 定向 grep + `go test`(未修改任何文件)
