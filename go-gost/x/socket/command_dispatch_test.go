@@ -1,10 +1,14 @@
 package socket
 
 import (
+	"encoding/json"
+	crypto "github.com/go-gost/x/internal/util/crypto"
 	"net"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/gorilla/websocket"
 
 	coreservice "github.com/go-gost/core/service"
 	"github.com/go-gost/x/config"
@@ -149,5 +153,91 @@ func TestMutationCommandWaitsForRuntimeTransaction(t *testing.T) {
 	}
 	if registry.ServiceRegistry().Get(name) != nil {
 		t.Fatal("service was not removed")
+	}
+}
+
+// TestEncryptedCommandDispatch guards CROSS-009: the encrypted-envelope path
+// decrypts and dispatches real commands (the same code path every panel
+// command travels), and a wrong-key envelope is rejected without dispatch.
+func TestEncryptedCommandDispatch(t *testing.T) {
+	original := config.Global()
+	defer config.Set(original)
+	name := "encrypted_dispatch_service"
+	svc := &blockingCommandService{started: make(chan struct{}), release: make(chan struct{})}
+	close(svc.release)
+	if err := registry.ServiceRegistry().Register(name, svc); err != nil {
+		t.Fatal(err)
+	}
+	defer registry.ServiceRegistry().Unregister(name)
+	config.Set(&config.Config{Services: []*config.ServiceConfig{{Name: name}}})
+
+	reporter := NewWebSocketReporter("", "dispatch-test-secret")
+	defer reporter.Stop()
+	// 仅启动命令消费协程(不拨号),等价于生产消息路径的调度环节。
+	reporter.workers.Add(1)
+	go func() {
+		defer reporter.workers.Done()
+		reporter.runMutationCommands()
+	}()
+
+	// 与面板一致的加密信封。
+	cmd, err := json.Marshal(map[string]any{"type": "DeleteService", "data": map[string]any{"services": []string{name}}, "requestId": "enc_1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	encrypted, err := reporter.aesCrypto.Encrypt(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope, err := json.Marshal(map[string]any{"encrypted": true, "data": encrypted, "timestamp": time.Now().Unix()})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		reporter.handleReceivedMessage(websocket.TextMessage, envelope)
+	}()
+	select {
+	case <-svc.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("encrypted DeleteService was not dispatched")
+	}
+	<-done
+}
+
+// TestEncryptedCommandWrongKeyRejected guards the failure half of CROSS-009:
+// a ciphertext produced under a different secret must not dispatch anything.
+func TestEncryptedCommandWrongKeyRejected(t *testing.T) {
+	original := config.Global()
+	defer config.Set(original)
+	name := "wrong_key_service"
+	svc := &blockingCommandService{started: make(chan struct{}), release: make(chan struct{})}
+	close(svc.release)
+	if err := registry.ServiceRegistry().Register(name, svc); err != nil {
+		t.Fatal(err)
+	}
+	defer registry.ServiceRegistry().Unregister(name)
+	config.Set(&config.Config{Services: []*config.ServiceConfig{{Name: name}}})
+
+	reporter := NewWebSocketReporter("", "panel-secret")
+	defer reporter.Stop()
+	other, err := crypto.NewAESCrypto("attacker-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd, _ := json.Marshal(map[string]any{"type": "DeleteService", "data": map[string]any{"services": []string{name}}, "requestId": "bad_1"})
+	encrypted, err := other.Encrypt(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope, _ := json.Marshal(map[string]any{"encrypted": true, "data": encrypted, "timestamp": time.Now().Unix()})
+
+	reporter.handleReceivedMessage(websocket.TextMessage, envelope)
+	select {
+	case <-svc.started:
+		t.Fatal("wrong-key ciphertext must not dispatch a command")
+	case <-time.After(200 * time.Millisecond):
 	}
 }
