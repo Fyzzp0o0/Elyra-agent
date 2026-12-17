@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -373,6 +374,9 @@ func (w *WebSocketReporter) connect() error {
 
 	dialer := *websocket.DefaultDialer
 	dialer.HandshakeTimeout = 10 * time.Second
+	// CROSS-032 P1:故障注入钩子(默认构建恒等,零行为变更;faultinject
+	// tag 下按环境变量注入延迟/断链)。
+	dialer.NetDial = faultNetDial(net.Dialer{Timeout: 10 * time.Second})
 
 	header := http.Header{}
 	if w.bootstrap != "" {
