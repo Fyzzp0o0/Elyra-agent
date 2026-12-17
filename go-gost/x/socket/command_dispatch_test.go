@@ -2,11 +2,12 @@ package socket
 
 import (
 	"encoding/json"
-	crypto "github.com/go-gost/x/internal/util/crypto"
 	"net"
 	"sync"
 	"testing"
 	"time"
+
+	crypto "github.com/go-gost/x/internal/util/crypto"
 
 	"github.com/gorilla/websocket"
 

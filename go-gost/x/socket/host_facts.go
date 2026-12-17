@@ -1,15 +1,19 @@
 package socket
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
 	"github.com/shirou/gopsutil/v3/cpu"
+	"github.com/shirou/gopsutil/v3/disk"
 	"github.com/shirou/gopsutil/v3/host"
 	"github.com/shirou/gopsutil/v3/load"
 	"github.com/shirou/gopsutil/v3/mem"
+	psnet "github.com/shirou/gopsutil/v3/net"
 )
 
 // HostFacts describes the machine rather than its load, after the "facts"
@@ -168,3 +172,181 @@ func getProcessCount() int64 {
 	}
 	return int64(m.ProcsTotal)
 }
+
+// === 自 websocket_reporter.go 拆分(AGENT-003) ===
+
+// getUptime 获取系统开机时间（秒）
+func getUptime() uint64 {
+	uptime, err := host.Uptime()
+	if err != nil {
+		return 0
+	}
+	return uptime
+}
+
+// virtualInterfacePrefixes name interfaces whose traffic also crosses a real
+// one (containers, bridges, tunnels, VPNs) or never leaves the host. Counting
+// them would count the same bytes two or three times, and when one goes away
+// (a container restarts) the sum would drop.
+
+// virtualInterface reports whether an interface is left out of the node's
+// traffic: only real network cards count, as the provider bills them. Inside
+// an LXC container the card is a veth named eth0, which still counts.
+func virtualInterface(name string) bool {
+	for _, p := range virtualInterfacePrefixes {
+		if strings.HasPrefix(name, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// getNetworkStats 获取网络统计信息
+
+// getNetworkStats 获取网络统计信息
+func getNetworkStats() NetworkStats {
+	var stats NetworkStats
+
+	ioCounters, err := psnet.IOCounters(true)
+	if err != nil {
+		fmt.Printf("获取网络统计失败: %v\n", err)
+		return stats
+	}
+
+	for _, io := range ioCounters {
+		if virtualInterface(io.Name) {
+			continue
+		}
+		stats.BytesReceived += io.BytesRecv
+		stats.BytesTransmitted += io.BytesSent
+	}
+
+	if lastNetBytesReceived > 0 && stats.BytesReceived >= lastNetBytesReceived {
+		stats.BytesRecvDelta = stats.BytesReceived - lastNetBytesReceived
+	}
+	if lastNetBytesTransmitted > 0 && stats.BytesTransmitted >= lastNetBytesTransmitted {
+		stats.BytesSentDelta = stats.BytesTransmitted - lastNetBytesTransmitted
+	}
+
+	return stats
+}
+
+// getCPUInfo 获取CPU信息
+
+// getCPUInfo 获取CPU信息
+func getCPUInfo() CPUInfo {
+	var cpuInfo CPUInfo
+
+	// 获取CPU使用率 (non-blocking)
+	percentages, err := cpu.Percent(0, false)
+	if err == nil && len(percentages) > 0 {
+		cpuInfo.Usage = percentages[0]
+	}
+	cpuInfo.Cores = cpuCores()
+
+	return cpuInfo
+}
+
+// cpuCores is the number of logical CPUs, read once: it does not change
+// while the agent runs, and reading /proc/cpuinfo every report is wasted work.
+func cpuCores() int {
+	cpuCoresOnce.Do(func() {
+		if n, err := cpu.Counts(true); err == nil && n > 0 {
+			cpuCoresValue = n
+			return
+		}
+		cpuCoresValue = runtime.NumCPU()
+	})
+	return cpuCoresValue
+}
+
+// getMemoryInfo 获取内存信息
+
+// getMemoryInfo 获取内存信息
+func getMemoryInfo() MemoryInfo {
+	var memInfo MemoryInfo
+
+	vmStat, err := mem.VirtualMemory()
+	if err != nil {
+		return memInfo
+	}
+
+	memInfo.Usage = vmStat.UsedPercent
+	memInfo.Used = vmStat.Used
+	memInfo.Total = vmStat.Total
+
+	return memInfo
+}
+
+// getDiskInfo 获取磁盘信息
+
+// getDiskInfo 获取磁盘信息
+func getDiskInfo() DiskInfo {
+	var diskInfo DiskInfo
+
+	usage, err := disk.Usage("/")
+	if err != nil {
+		return diskInfo
+	}
+
+	diskInfo.Usage = usage.UsedPercent
+	diskInfo.Used = usage.Used
+	diskInfo.Total = usage.Total
+
+	return diskInfo
+}
+
+// getLoadInfo 获取负载信息
+
+// getLoadInfo 获取负载信息
+func getLoadInfo() LoadInfo {
+	var loadInfo LoadInfo
+
+	avg, err := load.Avg()
+	if err != nil {
+		return loadInfo
+	}
+
+	loadInfo.Load1 = avg.Load1
+	loadInfo.Load5 = avg.Load5
+	loadInfo.Load15 = avg.Load15
+
+	return loadInfo
+}
+
+// getConnectionInfo 获取连接信息
+
+// getConnectionInfo 获取连接信息
+func getConnectionInfo() ConnectionInfo {
+	now := time.Now().UnixMilli()
+	const refreshEveryMs = int64((15 * time.Second) / time.Millisecond)
+
+	connInfoCachedMu.Lock()
+	if connInfoCachedAt > 0 && now-connInfoCachedAt < refreshEveryMs {
+		v := connInfoCached
+		connInfoCachedMu.Unlock()
+		return v
+	}
+	connInfoCachedMu.Unlock()
+
+	var connInfo ConnectionInfo
+
+	connStats, err := psnet.Connections("tcp")
+	if err == nil {
+		connInfo.TCPConns = int64(len(connStats))
+	}
+
+	udpStats, err := psnet.Connections("udp")
+	if err == nil {
+		connInfo.UDPConns = int64(len(udpStats))
+	}
+
+	connInfoCachedMu.Lock()
+	connInfoCached = connInfo
+	connInfoCachedAt = now
+	connInfoCachedMu.Unlock()
+
+	return connInfo
+}
+
+// StartWebSocketReporterWithConfig 使用配置字段启动WebSocket报告器

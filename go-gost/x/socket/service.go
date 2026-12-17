@@ -1,8 +1,10 @@
 package socket
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"reflect"
 	"strings"
 	"time"
@@ -651,3 +653,177 @@ func closeService(svc service.Service) {
 		_ = svc.Close()
 	}
 }
+
+// === 自 websocket_reporter.go 拆分(AGENT-003) ===
+
+// Service 命令处理函数
+func (w *WebSocketReporter) handleAddService(data interface{}) error {
+	// 将 interface{} 转换为 JSON 再解析为具体类型
+	jsonData, err := json.Marshal(data)
+	if err != nil {
+		return fmt.Errorf("序列化数据失败: %v", err)
+	}
+
+	// 预处理：将字符串格式的 duration 转换为纳秒数
+	processedData, err := w.preprocessDurationFields(jsonData)
+	if err != nil {
+		return fmt.Errorf("预处理duration字段失败: %v", err)
+	}
+
+	var services []config.ServiceConfig
+	if err := json.Unmarshal(processedData, &services); err != nil {
+		return fmt.Errorf("解析服务配置失败: %v", err)
+	}
+
+	req := createServicesRequest{Data: services}
+	return createServices(req)
+}
+
+func (w *WebSocketReporter) handleUpdateService(data interface{}) error {
+	jsonData, err := json.Marshal(data)
+	if err != nil {
+		return fmt.Errorf("序列化数据失败: %v", err)
+	}
+
+	// 预处理：将字符串格式的 duration 转换为纳秒数
+	processedData, err := w.preprocessDurationFields(jsonData)
+	if err != nil {
+		return fmt.Errorf("预处理duration字段失败: %v", err)
+	}
+
+	var services []config.ServiceConfig
+	if err := json.Unmarshal(processedData, &services); err != nil {
+		return fmt.Errorf("解析服务配置失败: %v", err)
+	}
+
+	req := updateServicesRequest{Data: services}
+	return updateServices(req)
+}
+
+func (w *WebSocketReporter) handleDeleteService(data interface{}) error {
+	jsonData, err := json.Marshal(data)
+	if err != nil {
+		return fmt.Errorf("序列化数据失败: %v", err)
+	}
+
+	var req deleteServicesRequest
+	if err := json.Unmarshal(jsonData, &req); err != nil {
+		return fmt.Errorf("解析删除请求失败: %v", err)
+	}
+
+	return deleteServices(req)
+}
+
+func (w *WebSocketReporter) handlePauseService(data interface{}) error {
+	jsonData, err := json.Marshal(data)
+	if err != nil {
+		return fmt.Errorf("序列化数据失败: %v", err)
+	}
+
+	var req pauseServicesRequest
+	if err := json.Unmarshal(jsonData, &req); err != nil {
+		return fmt.Errorf("解析暂停请求失败: %v", err)
+	}
+
+	return pauseServices(req)
+}
+
+func (w *WebSocketReporter) handleResumeService(data interface{}) error {
+	jsonData, err := json.Marshal(data)
+	if err != nil {
+		return fmt.Errorf("序列化数据失败: %v", err)
+	}
+
+	var req resumeServicesRequest
+	if err := json.Unmarshal(jsonData, &req); err != nil {
+		return fmt.Errorf("解析恢复请求失败: %v", err)
+	}
+
+	return resumeServices(req)
+}
+
+// Chain 命令处理函数
+
+// handleSetProtocol 处理设置屏蔽协议的命令
+func (w *WebSocketReporter) handleSetProtocol(data interface{}) error {
+	jsonData, err := json.Marshal(data)
+	if err != nil {
+		return fmt.Errorf("序列化协议设置失败: %v", err)
+	}
+
+	// 支持 {"http":0/1, "tls":0/1, "socks":0/1}
+	var req struct {
+		HTTP  *int `json:"http"`
+		TLS   *int `json:"tls"`
+		SOCKS *int `json:"socks"`
+	}
+	if err := json.Unmarshal(jsonData, &req); err != nil {
+		return fmt.Errorf("解析协议设置失败: %v", err)
+	}
+
+	// 读取当前值作为默认
+	httpVal, tlsVal, socksVal := 0, 0, 0
+
+	if req.HTTP != nil {
+		if *req.HTTP != 0 && *req.HTTP != 1 {
+			return fmt.Errorf("http 取值必须为0或1")
+		}
+		httpVal = *req.HTTP
+	}
+	if req.TLS != nil {
+		if *req.TLS != 0 && *req.TLS != 1 {
+			return fmt.Errorf("tls 取值必须为0或1")
+		}
+		tlsVal = *req.TLS
+	}
+	if req.SOCKS != nil {
+		if *req.SOCKS != 0 && *req.SOCKS != 1 {
+			return fmt.Errorf("socks 取值必须为0或1")
+		}
+		socksVal = *req.SOCKS
+	}
+
+	// 设置至 service，全量传递（未提供的值沿用0）
+	xservice.SetProtocolBlock(httpVal, tlsVal, socksVal)
+
+	// 同步写入本地 config.json
+	if err := updateLocalConfigJSON(httpVal, tlsVal, socksVal); err != nil {
+		return fmt.Errorf("写入config.json失败: %v", err)
+	}
+	return nil
+}
+
+// sendUpgradeProgress 通过 WS 发送升级进度消息
+
+// updateLocalConfigJSON 将 http/tls/socks 写入工作目录下的 config.json
+func updateLocalConfigJSON(httpVal int, tlsVal int, socksVal int) error {
+	path := "config.json"
+
+	// 读取现有配置
+	type LocalConfig struct {
+		Addr        string   `json:"addr"`
+		Secret      string   `json:"secret"`
+		Http        int      `json:"http"`
+		Tls         int      `json:"tls"`
+		Socks       int      `json:"socks"`
+		BackupAddrs []string `json:"backup_addrs"`
+	}
+
+	var cfg LocalConfig
+	if b, err := os.ReadFile(path); err == nil {
+		_ = json.Unmarshal(b, &cfg)
+	}
+
+	cfg.Http = httpVal
+	cfg.Tls = tlsVal
+	cfg.Socks = socksVal
+
+	// 写回
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(path, data, 0o600)
+}
+
+// sendResponse 发送响应消息到服务端
