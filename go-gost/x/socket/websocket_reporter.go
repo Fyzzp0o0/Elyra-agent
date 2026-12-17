@@ -941,7 +941,7 @@ func (w *WebSocketReporter) runMutationCommands() {
 func (w *WebSocketReporter) routeCommandSafely(ctx context.Context, cmd CommandMessage) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			fmt.Printf("❌ 命令处理 panic: type=%s panic=%v\n%s", cmd.Type, recovered, debug.Stack())
+			fmt.Printf("❌ command panic type=%s request_id=%s panic=%v\n%s", cmd.Type, cmd.RequestId, recovered, debug.Stack())
 			w.sendCommandFailure(cmd, fmt.Sprintf("命令处理异常: %v", recovered))
 		}
 	}()
