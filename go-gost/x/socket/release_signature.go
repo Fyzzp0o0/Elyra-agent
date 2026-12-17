@@ -1,5 +1,9 @@
 package socket
 
+// AGENT-009 互指注释:本文件内嵌的 Ed25519 验签公钥与 install.sh 的
+// RELEASE_SIGNING_PUBLIC_KEY_PEM 是同一把——两处改动必须同步
+// (install.sh 为启动关键路径,保留 bash 双实现)。
+
 import (
 	"crypto/ed25519"
 	"crypto/x509"

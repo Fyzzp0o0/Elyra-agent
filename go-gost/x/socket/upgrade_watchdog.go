@@ -16,6 +16,9 @@ import (
 // 升级健康看门狗(update watchdog)。
 //
 // 状态机(与 install.sh 共享 update-state.json 的 schema):
+// AGENT-009 互指注释:字段 {schema,version,stage,attempts,updatedAt}
+// 与 install.sh 的 write_update_state 共享——两处改动必须同步,
+// 本 Go 实现为状态机权威。
 //
 //	pending_health --(连接成功)--> complete
 //	pending_health --(150s 超时且有 .old)--> rolling_back (attempts+1)

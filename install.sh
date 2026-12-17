@@ -698,6 +698,9 @@ verify_download() {
 }
 
 # 原子写 update-state.json(临时文件同目录 + mv,权限 600)。
+# AGENT-009 互指注释:本 schema {schema,version,stage,attempts,updatedAt}
+# 与 go-gost/x/socket/upgrade_watchdog.go 的 upgradeState 共享——两处
+# 改动必须同步;升级看门狗以 Go 实现为状态机权威。
 # 连接性健康由 Agent 侧 watchdog 依据此文件跟进(pending_health)。
 write_update_state() {
   local path="$1" version="$2" stage="$3" attempts="${4:-0}"

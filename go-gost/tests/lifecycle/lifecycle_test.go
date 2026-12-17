@@ -6,9 +6,11 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -297,19 +299,8 @@ func decodeResponse(t *testing.T, payload []byte) map[string]any {
 		return env
 	}
 	encoded, _ := env["data"].(string)
-	raw, err := base64.StdEncoding.DecodeString(encoded)
-	if err != nil {
-		t.Error(err)
-		return nil
-	}
-	hash := sha256.Sum256([]byte("audit-secret"))
-	block, _ := aes.NewCipher(hash[:])
-	gcm, _ := cipher.NewGCM(block)
-	if len(raw) < gcm.NonceSize() {
-		t.Error("short encrypted response")
-		return nil
-	}
-	payload, err = gcm.Open(nil, raw[:gcm.NonceSize()], raw[gcm.NonceSize():], nil)
+	// CROSS-025:测试假面板与生产同构——HKDF 派生+legacy 双试解。
+	payload, err := testDecryptAES(encoded, "audit-secret")
 	if err != nil {
 		t.Error(err)
 		return nil
@@ -320,4 +311,61 @@ func decodeResponse(t *testing.T, payload []byte) map[string]any {
 		return nil
 	}
 	return env
+}
+
+// testDecryptAES mirrors the production key derivation (CROSS-025):
+// HKDF-SHA256(salt=elyrax, info=elyra-aes-v2) with legacy SHA256 fallback.
+func testDecryptAES(encoded, secret string) ([]byte, error) {
+	raw, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return nil, err
+	}
+	keys := [][]byte{testHKDFKey(secret), sha256Sum(secret)}
+	var lastErr error
+	for _, key := range keys {
+		block, err := aes.NewCipher(key)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		gcm, err := cipher.NewGCM(block)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if len(raw) < gcm.NonceSize() {
+			lastErr = errors.New("short encrypted response")
+			continue
+		}
+		plain, err := gcm.Open(nil, raw[:gcm.NonceSize()], raw[gcm.NonceSize():], nil)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		return plain, nil
+	}
+	return nil, lastErr
+}
+
+func sha256Sum(secret string) []byte {
+	sum := sha256.Sum256([]byte(secret))
+	return sum[:]
+}
+
+func testHKDFKey(secret string) []byte {
+	salt := []byte("elyrax")
+	prk := hmac.New(sha256.New, salt)
+	_, _ = prk.Write([]byte(secret))
+	key := prk.Sum(nil)
+	var okm []byte
+	var t []byte
+	for i := byte(1); len(okm) < 32; i++ {
+		h := hmac.New(sha256.New, key)
+		_, _ = h.Write(t)
+		_, _ = h.Write([]byte("elyra-aes-v2"))
+		_, _ = h.Write([]byte{i})
+		t = h.Sum(nil)
+		okm = append(okm, t...)
+	}
+	return okm[:32]
 }
