@@ -44,3 +44,21 @@ jobs:
       - name: Test x module (full)
         working-directory: go-gost/x
         run: go test -count=1 ./...
+
+  upgrade-chain:
+    name: Upgrade Chain E2E (CROSS-030)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.26'
+
+      - name: Build gost binary
+        working-directory: go-gost
+        run: go build -o /tmp/gost-e2e .
+
+      - name: Run in-place upgrade chain (download → Ed25519 verify → switch → health → rollback)
+        run: bash test-upgrade-chain.sh /tmp/gost-e2e
